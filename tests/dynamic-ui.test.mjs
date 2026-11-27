@@ -48,7 +48,7 @@ test("admin saves HTTP-only service and headless UI shows COMPLETED without an e
     });
     await page.goto(base);await page.getByRole("navigation").getByRole("button",{name:"Master Data",exact:true}).click();
     assert.equal(await page.getByRole("tab",{name:"API Service",exact:true}).count(),0);
-    await page.getByRole("tab",{name:"Dev Site Endpoint",exact:true}).click();await page.getByRole("button",{name:"Tambah Dev Site Endpoint"}).click();
+    await page.getByRole("tab",{name:"Dev Site Endpoint",exact:true}).click();await page.getByRole("button",{name:"Tambah Dev Site Endpoint",exact:true}).click();
     const dialog=page.getByRole("dialog");
     assert.equal(await dialog.getByRole("combobox",{name:"User SNAP untuk sesi portal"}).count(),0,"single SNAP user is selected automatically");
     assert.equal(await dialog.getByRole("combobox",{name:"Referensi layanan"}).count(),0,"no hardcoded service reference picker");
@@ -83,7 +83,7 @@ test("admin saves HTTP-only service and headless UI shows COMPLETED without an e
     await checkbox.check();
     await dialog.getByRole("button",{name:"Simpan",exact:true}).click();await dialog.waitFor({state:"hidden"});
     await page.getByRole("navigation").getByRole("button",{name:"Dev Site Client",exact:true}).click();
-    for(const [label,id]of [["User SNAP","snap"],["Dev Site Client","site"],["Dev Site Endpoint","endpoint"],["API Service","service"]])await page.getByRole("combobox",{name:label,exact:true}).selectOption(id);
+    for(const [label,id]of [["User SNAP","snap"],["Dev Site Client","site"],["Dev Site Endpoint","endpoint"]])await page.getByRole("combobox",{name:label,exact:true}).selectOption(id);
     assert.equal(JSON.parse(await page.getByLabel("Request Body",{exact:true}).inputValue()).virtualAccountNo,"123");
     await page.getByLabel(/merchantId \(query\)/).fill("merchant-qa");await page.getByLabel("virtualAccountNo *",{exact:true}).fill("456");await page.getByRole("button",{name:"Jalankan Testing",exact:true}).click();
     await page.getByRole("dialog").getByRole("button",{name:"Tutup",exact:true}).click();assert.equal(runs,1);

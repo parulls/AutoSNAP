@@ -31,13 +31,17 @@ test("Client detail uses linkedOnly empty state and catalog pagination", () => {
   assert.doesNotMatch(detail, /pageSize:\s*50,\s*search:\s*""/);
 });
 
-test("Master Data FE uses listMasterData, IconButton, and client detail", () => {
+test("Master Data FE uses listMasterData, IconButton, and provider detail", () => {
   assert.match(master, /listMasterData/);
   assert.match(master, /IconButton/);
   assert.match(master, /DevSiteClientDetail/);
+  assert.match(master, /SimProviderDetail/);
   assert.match(master, /PaginationBar/);
+  assert.match(master, /PageSizeSelect/);
   assert.match(master, /DataTable/);
   assert.match(master, /Tambah \$\{labels\[kind\]\}/);
+  assert.doesNotMatch(master, /API Service Client Simulator/);
+  assert.match(master, /toolbar-row/);
 });
 
 test("Lainnya custom scenario is validated on FE and BE", () => {

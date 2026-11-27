@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState } from "react";
 import DocumentationImport from "./documentation-import";
 import ConnectionForm from "./connection-form";
 import DevSiteClientDetail from "./dev-site-client-detail";
+import SimProviderDetail from "./sim-provider-detail";
 import type { Api, Item, State } from "./model";
 import PasswordInput from "./password-input";
 import { can } from "./privileges";
@@ -11,26 +12,27 @@ import { fieldOf, linkDevSite } from "./dev-site-link";
 import UiIcon from "./ui-icon";
 import IconButton from "./icon-button";
 import DataTable from "./data-table";
-import PaginationBar from "./pagination-bar";
+import PaginationBar, { PageSizeSelect } from "./pagination-bar";
 
-type Kind = "snap_user" | "dev_site" | "endpoint" | "sim_provider" | "sim_service";
-const labels: Record<Kind, string> = { snap_user: "User SNAP", dev_site: "Dev Site Client", endpoint: "Dev Site Endpoint", sim_provider: "Penyedia Client Simulator", sim_service: "API Service Client Simulator" };
+type Kind = "snap_user" | "dev_site" | "endpoint" | "sim_provider";
+const labels: Record<Kind, string> = { snap_user: "User SNAP", dev_site: "Dev Site Client", endpoint: "Dev Site Endpoint", sim_provider: "Penyedia Client Simulator" };
 const value = (item: Item | undefined, key: string) => String(item?.data[key] ?? "");
 const asObject = (entry: unknown): entry is Record<string, unknown> => !!entry && typeof entry === "object" && !Array.isArray(entry);
 
-export default function MasterData({ state, api, reload, setError, setNotice, initialKind = "snap_user" }: { state: State; api: Api; reload: () => Promise<void>; setError: (s: string) => void; setNotice: (s: string) => void; initialKind?: Kind }) {
+export default function MasterData({ state, api, reload, setError, setNotice, initialKind = "snap_user", initialProviderId = "" }: { state: State; api: Api; reload: () => Promise<void>; setError: (s: string) => void; setNotice: (s: string) => void; initialKind?: Kind; initialProviderId?: string }) {
   const [kind, setKind] = useState<Kind>(initialKind);
   const [editing, setEditing] = useState<Item | "new" | null>(null);
   const [connection, setConnection] = useState<Item | "new" | null>(null);
   const [detailSiteId, setDetailSiteId] = useState("");
+  const [detailProviderId, setDetailProviderId] = useState(initialProviderId);
+  const [serviceReloadToken, setServiceReloadToken] = useState(0);
   const [draft, setDraft] = useState({ name: "", parentId: "", data: {} as Record<string, unknown> });
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState("");
   const [importing, setImporting] = useState<{ endpoint?: Item; service?: Item } | null>(null);
-  const [serviceEditor, setServiceEditor] = useState<{ service?: Item } | null>(null);
+  const [serviceEditor, setServiceEditor] = useState<{ service?: Item; providerId: string } | null>(null);
   const [serviceDraft, setServiceDraft] = useState({ providerId: "", name: "", method: "POST", path: "", channelId: "", deviceId: "", partnerId: "", externalId: "", defaultBody: "{}", expectedHttpStatus: "", expectedCode: "" });
   const [search, setSearch] = useState("");
-  const [providerFilter, setProviderFilter] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
@@ -42,11 +44,11 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   const [refProviders, setRefProviders] = useState<Item[]>([]);
   const [refServices, setRefServices] = useState<Item[]>([]);
   const [detailSite, setDetailSite] = useState<Item | null>(null);
+  const [detailProvider, setDetailProvider] = useState<Item | null>(null);
 
-  const moduleAccess = kind === "sim_provider" || kind === "sim_service" ? can(state.user, "client_simulator") || can(state.user, "master_data") : can(state.user, "master_data");
+  const moduleAccess = kind === "sim_provider" ? can(state.user, "client_simulator") || can(state.user, "master_data") : can(state.user, "master_data");
   const canCreate = moduleAccess, canUpdate = moduleAccess, canDelete = moduleAccess;
   const canMutate = canCreate || canUpdate;
-  // Full records for forms (credentials / connection). Tables use listMasterData only.
   const users = state.records.filter((x) => x.kind === "snap_user");
   const providers = refProviders.length ? refProviders : state.records.filter((x) => x.kind === "sim_provider");
   const services = refServices.length ? refServices : state.records.filter((x) => x.kind === "service");
@@ -63,13 +65,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   async function loadList() {
     setListBusy(true); setListError("");
     try {
-      const result = await api("listMasterData", {
-        kind,
-        page,
-        pageSize,
-        search,
-        parentId: kind === "sim_service" ? providerFilter : "",
-      }) as { items?: Item[]; total?: number };
+      const result = await api("listMasterData", { kind, page, pageSize, search }) as { items?: Item[]; total?: number };
       setItems(Array.isArray(result.items) ? result.items as Item[] : []);
       setTotal(Number(result.total ?? 0));
     } catch (error) {
@@ -92,6 +88,12 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
         const found = (siteRes.items ?? []).find((item) => item.id === detailSiteId);
         if (found) setDetailSite(found);
       }
+      if (detailProviderId) {
+        const providerRes = await api("listMasterData", { kind: "sim_provider", page: 1, pageSize: 50, search: "" }) as { items?: Item[] };
+        const found = (providerRes.items ?? []).find((item) => item.id === detailProviderId);
+        if (found) setDetailProvider(found);
+        setServiceReloadToken((token) => token + 1);
+      }
       setNotice("Master Data diperbarui.");
     } catch (error) {
       setError((error as Error).message);
@@ -104,13 +106,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
     let active = true;
     const timer = window.setTimeout(() => {
       setListBusy(true);
-      void api("listMasterData", {
-        kind,
-        page,
-        pageSize,
-        search,
-        parentId: kind === "sim_service" ? providerFilter : "",
-      }).then((result) => {
+      void api("listMasterData", { kind, page, pageSize, search }).then((result) => {
         if (!active) return;
         setItems(Array.isArray(result.items) ? result.items as Item[] : []);
         setTotal(Number(result.total ?? 0));
@@ -125,7 +121,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
       });
     }, 0);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [kind, page, pageSize, search, providerFilter, api]);
+  }, [kind, page, pageSize, search, api]);
 
   useEffect(() => {
     let active = true;
@@ -151,10 +147,31 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
     return () => { active = false; window.clearTimeout(timer); };
   }, [detailSiteId, api, items]);
 
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (!detailProviderId) {
+        if (active) setDetailProvider(null);
+        return;
+      }
+      const fromList = items.find((item) => item.id === detailProviderId && item.kind === "sim_provider");
+      const fromState = state.records.find((item) => item.id === detailProviderId && item.kind === "sim_provider");
+      const fromRefs = refProviders.find((item) => item.id === detailProviderId);
+      const found = fromList || fromState || fromRefs || null;
+      if (found && active) setDetailProvider(found);
+      else if (active) {
+        void api("listMasterData", { kind: "sim_provider", page: 1, pageSize: 50, search: "" }).then((result) => {
+          if (!active) return;
+          setDetailProvider((Array.isArray(result.items) ? result.items as Item[] : []).find((item) => item.id === detailProviderId) || null);
+        }).catch(() => { if (active) setDetailProvider(null); });
+      }
+    }, 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [detailProviderId, api, items, state.records, refProviders]);
+
   function openAdd() {
     if (kind === "endpoint") setImporting({});
     else if (kind === "dev_site") setConnection("new");
-    else if (kind === "sim_service") openService();
     else open(null);
   }
 
@@ -203,13 +220,14 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
       const data = { ...draft.data }; if (typeof data.config === "string") data.config = JSON.parse(data.config);
       await api("save", { kind: kind === "sim_provider" ? "sim_provider" : kind, id: editing && editing !== "new" ? editing.id : undefined, ...draft, data });
       await reload(); await loadList(); setEditing(null); setNotice("Master Data disimpan.");
+      if (detailProviderId) setServiceReloadToken((token) => token + 1);
     } catch (e) { setModalError((e as Error).message); } finally { setBusy(false); }
   }
 
   function deleteMessage(item: Item) {
     if (item.kind === "endpoint") return `Hapus Dev Site Endpoint ${item.name} beserta konfigurasi layanan dan templatenya? History Testing tetap disimpan.`;
     if (item.kind === "sim_provider") return `Hapus penyedia ${item.name}? Hapus service turunannya terlebih dahulu.`;
-    if (item.kind === "service") return `Hapus API Service ${item.name}? History Testing tetap disimpan.`;
+    if (item.kind === "service" || item.kind === "sim_service") return `Hapus API Service ${item.name}? History Testing tetap disimpan.`;
     return `Hapus ${item.name}?`;
   }
 
@@ -219,20 +237,23 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
       await api(item.kind === "endpoint" ? "deleteEndpointConfiguration" : "delete", { id: item.id });
       await reload(); await loadList(); setNotice("Data dihapus.");
       if (detailSiteId === item.id) setDetailSiteId("");
+      if (detailProviderId === item.id) setDetailProviderId("");
+      if (item.kind === "sim_service") setServiceReloadToken((token) => token + 1);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
 
-  function openService(service?: Item) {
-    const providerId = service?.parentId || providerFilter || providers[0]?.id || "";
-    setServiceEditor({ service }); setModalError("");
-    setServiceDraft(service ? { providerId, name: service.name, method: value(service, "method") || "POST", path: value(service, "path") || value(service, "serviceUrl"), channelId: value(service, "channelId"), deviceId: value(service, "deviceId"), partnerId: value(service, "partnerId"), externalId: value(service, "externalId"), defaultBody: value(service, "defaultBody") || value(service, "requestBody") || "{}", expectedHttpStatus: value(service, "expectedHttpStatus"), expectedCode: value(service, "expectedCode") } : { providerId, name: "", method: "POST", path: "", channelId: "", deviceId: "", partnerId: "", externalId: "", defaultBody: "{}", expectedHttpStatus: "", expectedCode: "" });
+  function openService(providerId: string, service?: Item) {
+    const lockedProvider = service?.parentId || providerId;
+    setServiceEditor({ service, providerId: lockedProvider }); setModalError("");
+    setServiceDraft(service ? { providerId: lockedProvider, name: service.name, method: value(service, "method") || "POST", path: value(service, "path") || value(service, "serviceUrl"), channelId: value(service, "channelId"), deviceId: value(service, "deviceId"), partnerId: value(service, "partnerId"), externalId: value(service, "externalId"), defaultBody: value(service, "defaultBody") || value(service, "requestBody") || "{}", expectedHttpStatus: value(service, "expectedHttpStatus"), expectedCode: value(service, "expectedCode") } : { providerId: lockedProvider, name: "", method: "POST", path: "", channelId: "", deviceId: "", partnerId: "", externalId: "", defaultBody: "{}", expectedHttpStatus: "", expectedCode: "" });
   }
 
   async function saveService(event: FormEvent) {
     event.preventDefault(); if (!serviceEditor) return;
     const name = serviceDraft.name.trim();
     const path = serviceDraft.path.trim();
-    if (!serviceDraft.providerId) { setModalError("Pilih Penyedia Client Simulator."); return; }
+    const providerId = serviceEditor.providerId || serviceDraft.providerId;
+    if (!providerId) { setModalError("Penyedia Client Simulator wajib dipilih."); return; }
     if (!name || /[\u0000-\u001F\u007F]/.test(serviceDraft.name)) { setModalError("Nama API Service wajib diisi dan tidak boleh berisi baris baru."); return; }
     if (!path.startsWith("/") || path.startsWith("//")) { setModalError("Endpoint harus diawali /."); return; }
     const bodyText = serviceDraft.defaultBody.trim() || "{}";
@@ -240,8 +261,8 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
     if (serviceDraft.expectedHttpStatus && !(Number(serviceDraft.expectedHttpStatus) >= 100 && Number(serviceDraft.expectedHttpStatus) <= 599)) { setModalError("Expected HTTP Status tidak valid."); return; }
     setBusy(true); setModalError("");
     try {
-      await api("save", { kind: "sim_service", id: serviceEditor.service?.id, name, parentId: serviceDraft.providerId, data: { method: serviceDraft.method, path, channelId: serviceDraft.channelId.trim(), deviceId: serviceDraft.deviceId.trim(), partnerId: serviceDraft.partnerId.trim(), externalId: serviceDraft.externalId.trim(), defaultBody: bodyText, expectedHttpStatus: serviceDraft.expectedHttpStatus ? Number(serviceDraft.expectedHttpStatus) : null, expectedCode: serviceDraft.expectedCode.trim() } });
-      await reload(); await loadList(); setServiceEditor(null); setNotice("API Service Client Simulator disimpan.");
+      await api("save", { kind: "sim_service", id: serviceEditor.service?.id, name, parentId: providerId, data: { method: serviceDraft.method, path, channelId: serviceDraft.channelId.trim(), deviceId: serviceDraft.deviceId.trim(), partnerId: serviceDraft.partnerId.trim(), externalId: serviceDraft.externalId.trim(), defaultBody: bodyText, expectedHttpStatus: serviceDraft.expectedHttpStatus ? Number(serviceDraft.expectedHttpStatus) : null, expectedCode: serviceDraft.expectedCode.trim() } });
+      await reload(); await loadList(); setServiceEditor(null); setServiceReloadToken((token) => token + 1); setNotice("API Service disimpan.");
     } catch (e) { setModalError((e as Error).message); } finally { setBusy(false); }
   }
 
@@ -263,18 +284,17 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
       <input required={label.includes("*")} spellCheck={false} autoComplete="off" placeholder={placeholder} value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} />
     </label>;
 
-  const addDisabled = busy || ((kind === "dev_site" || kind === "endpoint") && !users.length) || (kind === "sim_service" && !providers.length);
-  const columns = kind === "sim_service"
-    ? ["NAMA", "PENYEDIA", "METHOD / PATH", "DIPERBARUI", ...(canMutate ? ["AKSI"] : [])]
-    : ["NAMA", "DETAIL", "DIPERBARUI", ...(canMutate ? ["AKSI"] : [])];
+  const addDisabled = busy || ((kind === "dev_site" || kind === "endpoint") && !users.length);
+  const columns = ["NAMA", "DETAIL", "DIPERBARUI", ...(canMutate ? ["AKSI"] : [])];
+  const providerName = providers.find((provider) => provider.id === serviceEditor?.providerId)?.name ?? detailProvider?.name ?? "Penyedia";
 
   return <section className="card master-card">
     <div className="section-header master-toolbar">
-      <div><h2>Master Data</h2><p>Kelola User SNAP, Dev Site Client, Dev Site Endpoint, Penyedia Client Simulator, dan API Service Client Simulator.</p></div>
-      <button type="button" className="secondary-button" disabled={refreshing || listBusy || busy} onClick={() => void refreshPage()}>{refreshing ? "Memuat..." : "Refresh"}</button>
+      <div><h2>Master Data</h2><p>Kelola User SNAP, Dev Site Client, Dev Site Endpoint, dan Penyedia Client Simulator. API Service dikelola dari Detail Penyedia.</p></div>
+      <IconButton action="refresh" disabled={refreshing || listBusy || busy} onClick={() => void refreshPage()} title={refreshing ? "Memuat..." : "Refresh"} aria-label={refreshing ? "Memuat" : "Refresh"} />
     </div>
     {importing && <DocumentationImport users={users} endpoint={importing.endpoint} service={importing.service} api={api} reload={async () => { await reload(); await loadList(); }} onClose={() => setImporting(null)} linkEnvironmentId={detailSite?.id} />}
-    <div className="tabs" role="tablist">{(Object.keys(labels) as Kind[]).map((key) => <button key={key} role="tab" aria-selected={kind === key} className={kind === key ? "active" : ""} onClick={() => { setKind(key); setEditing(null); setConnection(null); setServiceEditor(null); setDetailSiteId(""); setSearch(""); setProviderFilter(""); setPage(1); }}>{labels[key]}</button>)}</div>
+    <div className="tabs" role="tablist">{(Object.keys(labels) as Kind[]).map((key) => <button key={key} role="tab" aria-selected={kind === key} className={kind === key ? "active" : ""} onClick={() => { setKind(key); setEditing(null); setConnection(null); setServiceEditor(null); setDetailSiteId(""); setDetailProviderId(""); setSearch(""); setPage(1); }}>{labels[key]}</button>)}</div>
     {kind === "dev_site" && !users.length && <p className="helper">Tambahkan User SNAP sebelum membuat Dev Site Client.</p>}
 
     {detailSite && kind === "dev_site" && (
@@ -295,66 +315,68 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
       />
     )}
 
+    {detailProvider && kind === "sim_provider" && (
+      <SimProviderDetail
+        provider={detailProvider}
+        api={api}
+        busy={busy}
+        canMutate={canMutate}
+        reloadToken={serviceReloadToken}
+        onClose={() => setDetailProviderId("")}
+        onEditProvider={() => open(detailProvider)}
+        onAddService={() => openService(detailProvider.id)}
+        onEditService={(service) => openService(detailProvider.id, service)}
+        onDeleteService={(service) => setPendingDelete(service)}
+      />
+    )}
+
     <DataTable
       columns={columns}
       busy={listBusy}
       error={listError}
-      empty={kind === "endpoint" && total === 0 && search ? "Tidak ada Dev Site Endpoint yang cocok dengan pencarian." : kind === "sim_service" && !providers.length ? "Belum ada Penyedia. Tambahkan Penyedia terlebih dahulu." : "Belum ada data."}
+      empty={kind === "endpoint" && total === 0 && search ? "Tidak ada Dev Site Endpoint yang cocok dengan pencarian." : "Belum ada data."}
       hasRows={items.length > 0}
       search={
-        <div className="form-grid">
-          <label className="form-field"><span>Cari</span><input aria-label={`Cari ${labels[kind]}`} value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} placeholder="Nama atau detail" /></label>
-          {kind === "sim_service" && <label className="form-field"><span>Filter penyedia</span><select aria-label="Filter penyedia" value={providerFilter} onChange={(e) => { setPage(1); setProviderFilter(e.target.value); }}><option value="">Semua penyedia</option>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>}
+        <div className="toolbar-row">
+          <label className="form-field grow"><span>Cari</span><input aria-label={`Cari ${labels[kind]}`} value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} placeholder="Nama atau detail" /></label>
+          <PageSizeSelect pageSize={pageSize} busy={listBusy || refreshing} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
+          {canCreate && <IconButton action="add" tone="primary" disabled={addDisabled || refreshing} onClick={openAdd} label={`Tambah ${labels[kind]}`} title={`Tambah ${labels[kind]}`} aria-label={`Tambah ${labels[kind]}`} />}
         </div>
       }
-      footer={
-        <div className="table-footer-bar">
-          <PaginationBar page={page} pageSize={pageSize} total={total} busy={listBusy || refreshing} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
-          {canCreate && (
-            <div className="table-footer-actions">
-              <IconButton action="add" tone="primary" showLabel label={`Tambah ${labels[kind]}`} disabled={addDisabled || refreshing} onClick={openAdd} />
-            </div>
-          )}
-        </div>
-      }
+      footer={<PaginationBar page={page} pageSize={pageSize} total={total} busy={listBusy || refreshing} onPageChange={setPage} />}
     >
-      {kind === "sim_service"
-        ? items.map((item) => {
-          const ownerProvider = providers.find((provider) => provider.id === item.parentId);
-          return <tr key={item.id}><td><strong>{item.name}</strong></td><td>{ownerProvider?.name ?? "—"}</td><td>{[value(item, "method") || "POST", value(item, "path") || value(item, "serviceUrl")].filter(Boolean).join(" ")}</td><td>{new Date(item.updatedAt).toLocaleDateString("id-ID")}</td>{canMutate && <td><div className="inline-actions">{canUpdate && <IconButton action="edit" disabled={busy} onClick={() => openService(item)} />}{canDelete && <IconButton action="delete" tone="danger" disabled={busy} onClick={() => setPendingDelete(item)} />}</div></td>}</tr>;
-        })
-        : items.map((item) => {
-          const incomplete = item.kind === "client";
-          const siteClient = incomplete ? item : linkDevSite(state.records, item).client;
-          const linkedServices = services.filter((x) => x.parentId === item.id);
-          const linkedSim = state.records.filter((x) => x.kind === "sim_service" && x.parentId === item.id);
-          return <tr key={item.id}>
-            <td><strong>{item.name}</strong>{incomplete && <span className="cell-caption">Belum dilengkapi</span>}</td>
-            <td className="detail-cell">{kind === "snap_user" ? (value(item, "email") || "—") : kind === "dev_site" ? <>{incomplete ? "Pilih Lengkapi untuk menghubungkan User SNAP" : users.find((x) => x.id === value(item, "defaultUserId"))?.name ?? "—"}<span className="cell-caption">{[incomplete ? "Client tersimpan" : "ASPI Sandbox", fieldOf(siteClient, "channelId") && `CHANNEL-ID ${fieldOf(siteClient, "channelId")}`, fieldOf(siteClient, "deviceId") && `X-DEVICE-ID ${fieldOf(siteClient, "deviceId")}`].filter(Boolean).join(" · ")}</span></> : kind === "sim_provider" ? <>{value(item, "baseUrl") || "—"}<span className="cell-caption">{[value(item, "channelId") && `CHANNEL-ID ${value(item, "channelId")}`, value(item, "deviceId") && `X-DEVICE-ID ${value(item, "deviceId")}`, value(item, "partnerId") && `X-PARTNER-ID ${value(item, "partnerId")}`].filter(Boolean).join(" · ") || "Header identitas belum diisi"}</span><span className="cell-caption">AT {String(item.data.signatureAccessTokenMode ?? "FUNCTION")} · SVC {String(item.data.signatureServiceMode ?? "FUNCTION")} · {linkedSim.length} service</span></> : <>{[value(item, "method"), value(item, "path")].filter(Boolean).join(" ") || "—"}<span className="cell-caption">{value(item, "portalUrl") || "URL Aplikasi Pengujian belum diisi"}</span><span className="cell-caption">{linkedServices.map((service) => service.name).join(" · ") || "Belum ada konfigurasi layanan"}</span></>}</td>
-            <td>{new Date(item.updatedAt).toLocaleDateString("id-ID")}</td>
-            {canMutate && <td><div className="inline-actions">
-              {kind === "dev_site" && !incomplete && <IconButton action="detail" disabled={busy} onClick={() => setDetailSiteId(item.id)} />}
-              {kind === "endpoint"
-                ? linkedServices.length > 1
-                  ? linkedServices.map((service) => <IconButton key={service.id} action="edit" label={`Edit ${service.name}`} title={`Edit ${service.name}`} disabled={busy || !canUpdate} onClick={() => setImporting({ endpoint: item, service })} />)
-                  : <IconButton action="edit" disabled={busy || !canUpdate} onClick={() => setImporting({ endpoint: item, service: linkedServices[0] })} />
-                : kind === "sim_provider"
-                  ? canUpdate && <IconButton action="edit" disabled={busy} onClick={() => open(item)} />
-                  : <IconButton action="edit" label={incomplete ? "Lengkapi" : "Edit"} title={incomplete ? "Lengkapi" : "Edit"} showLabel={incomplete} disabled={busy || !canUpdate} onClick={() => kind === "dev_site" ? setConnection(item) : open(item)} />}
-              {canDelete && <IconButton action="delete" tone="danger" disabled={busy} onClick={() => setPendingDelete(item)} />}
-            </div></td>}
-          </tr>;
-        })}
+      {items.map((item) => {
+        const incomplete = item.kind === "client";
+        const siteClient = incomplete ? item : linkDevSite(state.records, item).client;
+        const linkedServices = services.filter((x) => x.parentId === item.id);
+        const linkedSim = state.records.filter((x) => x.kind === "sim_service" && x.parentId === item.id);
+        return <tr key={item.id}>
+          <td><strong>{item.name}</strong>{incomplete && <span className="cell-caption">Belum dilengkapi</span>}</td>
+          <td className="detail-cell">{kind === "snap_user" ? (value(item, "email") || "—") : kind === "dev_site" ? <>{incomplete ? "Pilih Lengkapi untuk menghubungkan User SNAP" : users.find((x) => x.id === value(item, "defaultUserId"))?.name ?? "—"}<span className="cell-caption">{[incomplete ? "Client tersimpan" : "ASPI Sandbox", fieldOf(siteClient, "channelId") && `CHANNEL-ID ${fieldOf(siteClient, "channelId")}`, fieldOf(siteClient, "deviceId") && `X-DEVICE-ID ${fieldOf(siteClient, "deviceId")}`].filter(Boolean).join(" · ")}</span></> : kind === "sim_provider" ? <>{value(item, "baseUrl") || "—"}<span className="cell-caption">{[value(item, "channelId") && `CHANNEL-ID ${value(item, "channelId")}`, value(item, "deviceId") && `X-DEVICE-ID ${value(item, "deviceId")}`, value(item, "partnerId") && `X-PARTNER-ID ${value(item, "partnerId")}`].filter(Boolean).join(" · ") || "Header identitas belum diisi"}</span><span className="cell-caption">AT {String(item.data.signatureAccessTokenMode ?? "FUNCTION")} · SVC {String(item.data.signatureServiceMode ?? "FUNCTION")} · {linkedSim.length} service</span></> : <>{[value(item, "method"), value(item, "path")].filter(Boolean).join(" ") || "—"}<span className="cell-caption">{value(item, "portalUrl") || "URL Aplikasi Pengujian belum diisi"}</span><span className="cell-caption">{linkedServices.map((service) => service.name).join(" · ") || "Belum ada konfigurasi layanan"}</span></>}</td>
+          <td>{new Date(item.updatedAt).toLocaleDateString("id-ID")}</td>
+          {canMutate && <td><div className="inline-actions">
+            {kind === "dev_site" && !incomplete && <IconButton action="detail" disabled={busy} onClick={() => setDetailSiteId(item.id)} />}
+            {kind === "sim_provider" && <IconButton action="detail" disabled={busy} onClick={() => setDetailProviderId(item.id)} />}
+            {kind === "endpoint"
+              ? linkedServices.length > 1
+                ? linkedServices.map((service) => <IconButton key={service.id} action="edit" label={`Edit ${service.name}`} title={`Edit ${service.name}`} disabled={busy || !canUpdate} onClick={() => setImporting({ endpoint: item, service })} />)
+                : <IconButton action="edit" disabled={busy || !canUpdate} onClick={() => setImporting({ endpoint: item, service: linkedServices[0] })} />
+              : kind === "sim_provider"
+                ? canUpdate && <IconButton action="edit" disabled={busy} onClick={() => open(item)} />
+                : <IconButton action="edit" label={incomplete ? "Lengkapi" : "Edit"} title={incomplete ? "Lengkapi" : "Edit"} showLabel={incomplete} disabled={busy || !canUpdate} onClick={() => kind === "dev_site" ? setConnection(item) : open(item)} />}
+            {canDelete && <IconButton action="delete" tone="danger" disabled={busy} onClick={() => setPendingDelete(item)} />}
+          </div></td>}
+        </tr>;
+      })}
     </DataTable>
 
     {kind === "endpoint" && <p className="helper">Dev Site Endpoint terpisah dari Penyedia Client Simulator. Kelola API Service Dev Site juga dari Detail Dev Site Client.</p>}
-    {kind === "sim_provider" && <p className="helper">Client Secret dan Private Key disimpan terenkripsi. API Service dikelola pada tab API Service Client Simulator.</p>}
-    {kind === "sim_service" && <p className="helper">Field yang dikosongkan memakai default penyedia. Kredensial penyedia tidak disalin ke API Service.</p>}
+    {kind === "sim_provider" && <p className="helper">Client Secret dan Private Key disimpan terenkripsi. Kelola API Service dari tombol Detail pada penyedia.</p>}
 
     {pendingDelete && <div className="modal-backdrop nested" onClick={(event) => { if (event.target === event.currentTarget && !busy) setPendingDelete(null); }}><div className="card edit-modal" role="dialog" aria-modal="true" aria-labelledby="delete-title" onClick={(event) => event.stopPropagation()}>
       <div className="modal-header"><div><h2 id="delete-title">Konfirmasi Hapus</h2><p>{pendingDelete.name}</p></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={() => setPendingDelete(null)}><UiIcon name="close" /></button></div>
       <div className="modal-body"><p>{deleteMessage(pendingDelete)}</p></div>
-      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={() => setPendingDelete(null)}>Batal</button><button type="button" className="danger-button" disabled={busy} onClick={() => void remove(pendingDelete)}>{busy ? "Menghapus..." : "Hapus"}</button></div>
+      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={() => setPendingDelete(null)}>Batal</button><button type="button" className="danger-button" disabled={busy} onClick={() => void remove(pendingDelete)}>{busy ? "Menghapus..." : "Konfirmasi"}</button></div>
     </div></div>}
 
     {editing && <div className="modal-backdrop"><form className="card edit-modal" onSubmit={save} role="dialog" aria-modal="true">
@@ -403,11 +425,11 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
     </form></div>}
 
     {serviceEditor && <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget && !busy) setServiceEditor(null); }}><form className="card edit-modal" role="dialog" aria-modal="true" aria-labelledby="sim-service-title" onSubmit={saveService} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape" && !busy) { event.preventDefault(); setServiceEditor(null); } }}>
-      <div className="modal-header"><div><h2 id="sim-service-title">{serviceEditor.service ? "Edit" : "Tambah"} API Service Client Simulator</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={() => setServiceEditor(null)}><UiIcon name="close" /></button></div>
+      <div className="modal-header"><div><h2 id="sim-service-title">{serviceEditor.service ? "Edit" : "Tambah"} API Service — {providerName}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={() => setServiceEditor(null)}><UiIcon name="close" /></button></div>
       <div className="modal-body">
         {modalError && <div className="form-error" role="alert">{modalError}</div>}
         <div className="form-grid">
-          <label className="form-field"><span>Penyedia Client Simulator *</span><select required aria-label="Penyedia Client Simulator" value={serviceDraft.providerId} onChange={(e) => setServiceDraft({ ...serviceDraft, providerId: e.target.value })}><option value="">Pilih penyedia</option>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
+          <label className="form-field"><span>Penyedia</span><input disabled value={providerName} aria-label="Penyedia Client Simulator" /></label>
           <label className="form-field"><span>Nama API Service *</span><input required maxLength={120} value={serviceDraft.name} onChange={(e) => setServiceDraft({ ...serviceDraft, name: e.target.value })} /></label>
           <label className="form-field"><span>HTTP Method *</span><select required aria-label="HTTP Method" value={serviceDraft.method} onChange={(e) => setServiceDraft({ ...serviceDraft, method: e.target.value })}><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select></label>
           <label className="form-field wide"><span>Endpoint *</span><input required value={serviceDraft.path} onChange={(e) => setServiceDraft({ ...serviceDraft, path: e.target.value })} placeholder="/api/v1.0/..." /></label>
@@ -424,7 +446,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
             </div>
           </details>
         </div>
-        <p className="helper form-footnote">* wajib diisi</p>
+        <p className="helper form-footnote">* wajib diisi · Field kosong memakai default penyedia · History Testing tidak berubah</p>
       </div>
       <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={() => setServiceEditor(null)}>Batal</button><button className="primary-button" disabled={busy}>{busy ? "Menyimpan..." : "Simpan"}</button></div>
     </form></div>}

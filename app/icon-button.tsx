@@ -3,7 +3,7 @@
 import type { ButtonHTMLAttributes } from "react";
 import UiIcon from "./ui-icon";
 
-export type IconAction = "add" | "edit" | "delete" | "refresh" | "detail" | "search" | "link" | "close";
+export type IconAction = "add" | "edit" | "delete" | "refresh" | "detail" | "search" | "link" | "close" | "download" | "preview";
 
 const labels: Record<IconAction, string> = {
   add: "Tambah",
@@ -14,6 +14,8 @@ const labels: Record<IconAction, string> = {
   search: "Cari",
   link: "Tautkan",
   close: "Tutup",
+  download: "Download",
+  preview: "Preview PDF",
 };
 
 const icons: Record<IconAction, Parameters<typeof UiIcon>[0]["name"]> = {
@@ -25,6 +27,8 @@ const icons: Record<IconAction, Parameters<typeof UiIcon>[0]["name"]> = {
   search: "search",
   link: "link",
   close: "close",
+  download: "download",
+  preview: "eye",
 };
 
 type Props = ButtonHTMLAttributes<HTMLButtonElement> & {

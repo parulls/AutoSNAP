@@ -35,7 +35,7 @@ test("Refresh keeps valid form choices, reloads history filters, and both pages 
       await route.fulfill({contentType:"application/json",body:JSON.stringify(data)});
     });
     await page.goto(base);await page.getByRole("navigation").getByRole("button",{name:"Dev Site Client",exact:true}).click();
-    const choose=async()=>{for(const [label,id] of [["User SNAP","user"],["Dev Site Client","site"],["Dev Site Endpoint","endpoint"],["API Service","service"]])await page.getByRole("combobox",{name:label,exact:true}).selectOption(id);};
+    const choose=async()=>{for(const [label,id] of [["User SNAP","user"],["Dev Site Client","site"],["Dev Site Endpoint","endpoint"]])await page.getByRole("combobox",{name:label,exact:true}).selectOption(id);};
     await choose();await page.getByLabel("Request Body",{exact:true}).fill('{"accountNo":"edited-draft"}');
     accountBusy=true;await page.getByRole("status").filter({hasText:"Akun ASPI ini sedang dipakai"}).waitFor({timeout:5000});
     assert.equal(await page.getByRole("button",{name:"Akun ASPI sedang dipakai proses lain"}).isDisabled(),true);assert.equal(runCalls,0);
@@ -46,7 +46,8 @@ test("Refresh keeps valid form choices, reloads history filters, and both pages 
     assert.match(await page.locator(".response-card").innerText(),/2001100/);
     await page.getByRole("button",{name:"Refresh",exact:true}).click();
     // Refresh must keep valid form selections and must not re-run APIs.
-    for(const label of ["User SNAP","Dev Site Client","Dev Site Endpoint","API Service"])assert.notEqual(await page.getByRole("combobox",{name:label,exact:true}).inputValue(),"");
+    for(const label of ["User SNAP","Dev Site Client","Dev Site Endpoint"])assert.notEqual(await page.getByRole("combobox",{name:label,exact:true}).inputValue(),"");
+    assert.equal(await page.getByRole("combobox",{name:"API Service",exact:true}).count(),0);
     assert.match(await page.getByLabel("Request Body",{exact:true}).inputValue(),/edited-draft|accountNo/);
     assert.equal(runCalls,1,"refresh never re-executes testing APIs");
     await page.getByLabel("Periode",{exact:true}).selectOption("custom");await page.getByLabel("Dari tanggal").fill("2025-01-01");

@@ -57,8 +57,9 @@ test("endpoint resolver binds IDs, method, path, URL, expectation and workflow w
   assert.throws(()=>resolveRequestPath("/api/{id}",[{name:"id",in:"path"}],{}),/wajib/);
   assert.throws(()=>resolveRequestPath("/api/{id}",[{name:"id",in:"path"}],{id:".."}),/dot segment/);
   assert.equal(resolveRequestPath("/api/{id}",[{name:"id",in:"path"},{name:"page",in:"query"}],{id:"a/b",page:2}),"/api/a%2Fb?page=2");
-  assert.deepEqual(prepareBody("","POST",{requestBodyMode:"none"},"",()=>""),{});
+  assert.deepEqual(prepareBody("","POST",{requestBodyMode:"none"},"",()=>""),{body:{}});
   assert.throws(()=>prepareBody('{"borrowedBody":true}',"POST",{requestBodyMode:"none"},"",()=>""),/tidak memakai JSON body/);
+  assert.equal(prepareBody("{not-json","POST",{requestBodyMode:"optional"},"",()=>"").bodyText,"{not-json");
 });
 
 test("workflow plans only required security dependencies and refuses contradictory metadata",()=>{
@@ -98,10 +99,12 @@ test("six services execute the real headless form pipeline, signatures, positive
       signatureInputs.push({canonical,method:headers.httpmethod,path:headers.endpoinurl,body});
       return respond(200,{signature:createHmac("sha512",headers["x-client-secret"]).update(canonical).digest("hex")});
     }
-    const f=fixtures.find(item=>item.path===path);assert.ok(f,"no other service may execute");assert.equal(req.method(),f.method);assert.deepEqual(body,f.body);
+    const f=fixtures.find(item=>item.path===path);assert.ok(f,"no other service may execute");assert.equal(req.method(),f.method);
     const token=headers.authorization.slice(7),canonical=`${req.method()}:${url.pathname+url.search}:${token}:${createHash("sha256").update(JSON.stringify(body)).digest("hex")}:${headers["x-timestamp"]}`;
     assert.equal(headers["x-signature"],createHmac("sha512",secret).update(canonical).digest("hex"),"signature must match actual target method/path/body/token/timestamp");
     if(token.endsWith("INVALID"))return respond(401,{responseCode:f.negative,responseMessage:"Access Token Invalid"});
+    // Intentionally wrong bodies are still sent so ASPI can return Invalid Field Format.
+    if(JSON.stringify(body)!==JSON.stringify(f.body))return respond(400,{responseCode:`400${String(f.expected).slice(3,5)}01`,responseMessage:"Invalid Field Format {field}"});
     return respond(200,{responseCode:f.expected,responseMessage:"Successful",...(!missingResponseField?{[f.responseField]:f.responseValue}:{})});
   });
   try{
@@ -135,7 +138,8 @@ test("six services execute the real headless form pipeline, signatures, positive
         missingResponseField=true;const informational=await action("run",{...input,progressId:randomUUID()});missingResponseField=false;
         assert.equal(informational.body.status,"PASSED","response schema remains informational");assert.ok(informational.body.checks.some(c=>c.label==="Response schema"&&c.passed===null));
         assert.equal(informational.body.evaluation.mode,"SNAP_AND_HTTP");
-        const old=observed.length;const invalid=await action("run",{...input,progressId:randomUUID(),body:JSON.stringify({accountNo:"2000100101",balanceTypes:["Cash"]})});assert.equal(invalid.status,400);assert.equal(observed.length,old,"Balance payload is refused before any browser/API request");
+        const old=observed.length;const invalid=await action("run",{...input,progressId:randomUUID(),body:JSON.stringify({accountNo:"2000100101",balanceTypes:["Cash"]}),customOverride:{method:"POST",path:f.path,headers:{},expectedHttpStatus:400,expectedCode:null}});
+        assert.equal(invalid.status,200);assert.equal(invalid.body.httpStatus,400);assert.ok(observed.length>old,"wrong-schema body is still sent for Invalid Field Format");
         const retry={...input,progressId:randomUUID()};assert.equal((await action("run",retry)).body.status,"PASSED");const sent=observed.length;assert.equal((await action("run",retry)).status,409);assert.equal(observed.length,sent,"no automatic transaction retry");
         const optionalDraft=structuredClone(draft);optionalDraft.config.expectedCode=null;optionalDraft.config.negativeToken.expectedCode=null;
         assert.equal((await action("saveImportedService",{draft:optionalDraft})).status,200);

@@ -216,5 +216,7 @@ function extractSignature(body:unknown,path?:string):string|undefined{
 
 export function minifyJsonBody(body:string){
   if(!body.trim())return "";
-  try{return JSON.stringify(JSON.parse(body));}catch{throw {error:"Request body harus JSON valid.",status:400};}
+  try{return JSON.stringify(JSON.parse(body));}
+  // Keep raw text so ASPI can return Invalid Field Format (400xx01).
+  catch{return body;}
 }

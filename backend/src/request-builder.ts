@@ -1,15 +1,25 @@
-import {MetadataError,object,schemaErrors,type EndpointConfig,type Parameter} from "./endpoint-config";
+import {MetadataError,object,type EndpointConfig,type Parameter} from "./endpoint-config";
 import {randomInt} from "node:crypto";
 
 export const managedHeaders=new Set(["content-type","authorization","authorization-customer","x-timestamp","x-signature","x-partner-id","x-external-id","channel-id","x-device-id"]);
 
-/** Resolve explicit variables only. Never borrow a payload or parameter from another service. */
-export function prepareBody(raw:unknown,method:string,config:EndpointConfig|null,deviceId:string,readSecret:(field:string)=>string):Record<string,unknown>{
+export type PreparedBody={body:Record<string,unknown>;bodyText?:string};
+
+/** Resolve explicit variables only. Never borrow a payload or parameter from another service.
+ * Invalid / non-object JSON is still allowed so ASPI can return 400xx01 Invalid Field Format. */
+export function prepareBody(raw:unknown,method:string,config:EndpointConfig|null,deviceId:string,readSecret:(field:string)=>string):PreparedBody{
   const text=String(raw??""),noBody=["GET","HEAD"].includes(method)||config?.requestBodyMode==="none";
   if(!text.trim()&&!noBody&&config?.requestBodyMode!=="optional")throw new MetadataError("Template request belum tersedia. Isi Request Body sesuai dokumentasi sebelum testing.");
   let parsed:unknown;
-  try{parsed=JSON.parse(text.trim()?text:"{}");}catch{throw new MetadataError("Request body harus JSON valid.");}
-  if(!object(parsed))throw new MetadataError("Request body harus objek JSON.");
+  try{parsed=JSON.parse(text.trim()?text:"{}");}
+  catch{
+    if(noBody)throw new MetadataError("Endpoint ini tidak memakai JSON body; gunakan parameter sesuai dokumentasi.");
+    return {body:{},bodyText:text};
+  }
+  if(!object(parsed)){
+    if(noBody)throw new MetadataError("Endpoint ini tidak memakai JSON body; gunakan parameter sesuai dokumentasi.");
+    return {body:{},bodyText:text};
+  }
   if(noBody&&Object.keys(parsed).length)throw new MetadataError("Endpoint ini tidak memakai JSON body; gunakan parameter sesuai dokumentasi.");
   const variables:Record<string,string>={"{{registration.accountNo}}":"accountNo","{{registration.bankCardToken}}":"bankCardToken","{{authorization_code}}":"authCode","{{refresh_token}}":"refreshToken"};
   const resolve=(entry:unknown):unknown=>{
@@ -20,10 +30,8 @@ export function prepareBody(raw:unknown,method:string,config:EndpointConfig|null
     if(typeof entry==="string"&&Object.hasOwn(variables,entry))return readSecret(variables[entry]);
     return entry;
   };
-  const body=resolve(parsed) as Record<string,unknown>;
-  const errors=config&&!noBody&&(text.trim()||config.requestBodyMode!=="optional")?schemaErrors(body,config.requestSchema):[];
-  if(errors.length)throw new MetadataError(errors.join(" "));
-  return body;
+  // Schema mismatches stay sendable — ASPI returns Invalid Field Format (400xx01).
+  return {body:resolve(parsed) as Record<string,unknown>};
 }
 
 export function resolveRequestPath(path:string,definitions:Parameter[],parameters:Record<string,unknown>){

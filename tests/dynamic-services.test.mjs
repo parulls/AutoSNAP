@@ -132,14 +132,15 @@ test("dynamic import is admin-only, atomic/idempotent and PUT runs with explicit
     const input={progressId:randomUUID(),clientId:site.clientId,projectId:site.projectId,environmentId:site.id,userId:"dynamic-user",serviceId:saved.body.serviceId,endpointId:saved.body.endpointId,body:JSON.stringify({virtualAccountNo:"123"}),parameters:{merchantId:"merchant"}};
     const run=await action("run",input);assert.equal(run.status,200);assert.equal(run.body.status,"PASSED");assert.equal(calls,1);
     assert.equal((await action("run",input)).status,409);assert.equal(calls,1,"same progress ID cannot execute twice");
-    assert.equal((await action("run",{...input,body:"{}"})).status,400);assert.equal(calls,1,"invalid body never executes");
-    assert.equal((await action("run",{...input,parameters:{Authorization:"injected"}})).status,400);assert.equal(calls,1);
+    const emptyObject=await action("run",{...input,progressId:randomUUID(),body:"{}",customOverride:{method:"PUT",path:"/api/v1.0/transfer-va/update-va",headers:{},expectedHttpStatus:200,expectedCode:null}});
+    assert.equal(emptyObject.status,200);assert.equal(calls,2,"empty object body is still sent for Invalid Field Format");
+    assert.equal((await action("run",{...input,progressId:randomUUID(),parameters:{Authorization:"injected"}})).status,400);assert.equal(calls,2);
     const history=await db.one("SELECT request_json FROM autosnap_runs WHERE id=$1",[run.body.id]);assert.equal(history.request_json.endpointConfiguration.authFlow,"b2b");
     draft.requestBody="";draft.endpointId=saved.body.endpointId;draft.serviceId=saved.body.serviceId;
     draft.name="Update VA reviewed";draft.portalUrl=url.replace("updateVA","reviewedVA");draft.config.sourceUrl=draft.portalUrl;draft.config.operationId="reviewedVA";
     const edited=await action("saveImportedService",{draft});assert.equal(edited.status,200);assert.equal(edited.body.endpointId,saved.body.endpointId);assert.equal(edited.body.serviceId,saved.body.serviceId);
     assert.equal((await db.one("SELECT data FROM autosnap_records WHERE id=$1",[saved.body.serviceId])).data.requestBody,"");
-    const empty=await action("run",{...input,progressId:randomUUID(),body:""});assert.equal(empty.status,400);assert.equal(calls,1);
+    const empty=await action("run",{...input,progressId:randomUUID(),body:""});assert.equal(empty.status,400);assert.equal(calls,2,"blank body still blocked before send");
     actor={id,role:"petugas"};assert.equal((await action("deleteEndpointConfiguration",{id:saved.body.endpointId})).status,403);actor={id,role:"admin"};
     assert.equal((await action("deleteEndpointConfiguration",{id:saved.body.endpointId})).status,200);
     assert.equal(await db.one("SELECT id FROM autosnap_records WHERE id=$1",[saved.body.serviceId]),null);

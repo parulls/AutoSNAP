@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Api, Item } from "./model";
 import IconButton from "./icon-button";
 import DataTable from "./data-table";
-import PaginationBar from "./pagination-bar";
+import PaginationBar, { PageSizeSelect } from "./pagination-bar";
 import { fieldOf, linkDevSite } from "./dev-site-link";
 
 const value = (item: Item | undefined, key: string) => String(item?.data[key] ?? "");
@@ -132,8 +132,8 @@ export default function DevSiteClientDetail({ site, records, users, api, busy, c
           </div>
         </div>
         <div className="inline-actions">
-          {canMutate && <IconButton action="edit" showLabel label="Edit Client" disabled={busy} onClick={onEditClient} />}
-          <IconButton action="close" showLabel label="Tutup" disabled={busy} onClick={onClose} />
+          {canMutate && <IconButton action="edit" disabled={busy} onClick={onEditClient} label="Edit Client" />}
+          <IconButton action="close" disabled={busy} onClick={onClose} />
         </div>
       </div>
 
@@ -149,7 +149,11 @@ export default function DevSiteClientDetail({ site, records, users, api, busy, c
           hasRows={items.length > 0}
           search={
             <div className="form-grid">
-              <label className="form-field"><span>Cari API Service</span><input aria-label="Cari API Service Client" value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} placeholder="Nama, method, atau path" /></label>
+              <div className="toolbar-row wide">
+                <label className="form-field grow"><span>Cari API Service</span><input aria-label="Cari API Service Client" value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} placeholder="Nama, method, atau path" /></label>
+                <PageSizeSelect pageSize={pageSize} busy={loading} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
+                {canMutate && <IconButton action="add" tone="primary" disabled={busy} onClick={() => onImportService()} label="Tambah API Service" />}
+              </div>
               {canMutate && (
                 <label className="form-field wide"><span>Tautkan dari katalog</span>
                   <div className="catalog-link-row">
@@ -158,23 +162,14 @@ export default function DevSiteClientDetail({ site, records, users, api, busy, c
                       <option value="">{catalogBusy ? "Memuat katalog…" : available.length ? "Pilih API Service" : (catalogTotal ? "Semua di halaman ini sudah ditautkan" : "Katalog kosong")}</option>
                       {available.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                     </select>
-                    <IconButton action="link" tone="success" showLabel label="Tautkan" disabled={busy || !selectedLink} onClick={() => void linkSelected()} />
+                    <IconButton action="link" tone="success" disabled={busy || !selectedLink} onClick={() => void linkSelected()} />
                   </div>
                   <PaginationBar page={catalogPage} pageSize={20} total={catalogTotal} busy={catalogBusy} onPageChange={setCatalogPage} />
                 </label>
               )}
             </div>
           }
-          footer={
-            <div className="table-footer-bar">
-              <PaginationBar page={page} pageSize={pageSize} total={total} busy={loading} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
-              {canMutate && (
-                <div className="table-footer-actions">
-                  <IconButton action="add" tone="primary" showLabel label="Tambah API Service" disabled={busy} onClick={() => onImportService()} />
-                </div>
-              )}
-            </div>
-          }
+          footer={<PaginationBar page={page} pageSize={pageSize} total={total} busy={loading} onPageChange={setPage} />}
         >
           {items.map((item) => {
             const endpoint = records.find((row) => row.id === item.parentId && row.kind === "endpoint");

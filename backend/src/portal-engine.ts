@@ -21,7 +21,7 @@ export {normalizedParameterName};
 export {resolveRequestPath};
 type RegistrationStep={portalUrl:string;path:string;body:Record<string,unknown>;externalId:string};
 type ProgressReporter=(stage:string,status:"running"|"completed"|"failed",detail?:string)=>Promise<void>;
-type PortalInput={authFlow?:"unknown"|"b2b"|"b2b2c"|"none";workflow?:AuthWorkflow;omitBody?:boolean;serviceName?:string;parameters?:Record<string,unknown>;parameterDefinitions?:Parameter[];portalUrl:string;path:string;method:string;body:Record<string,unknown>;client:RecordRow;user:RecordRow;externalId:string;extraHeaders:Record<string,string>;registration?:RegistrationStep|null;negativeAccessToken?:boolean;signal?:AbortSignal;onProgress?:ProgressReporter};
+type PortalInput={authFlow?:"unknown"|"b2b"|"b2b2c"|"none";workflow?:AuthWorkflow;omitBody?:boolean;bodyText?:string;serviceName?:string;parameters?:Record<string,unknown>;parameterDefinitions?:Parameter[];portalUrl:string;path:string;method:string;body:Record<string,unknown>;client:RecordRow;user:RecordRow;externalId:string;extraHeaders:Record<string,string>;registration?:RegistrationStep|null;negativeAccessToken?:boolean;signal?:AbortSignal;onProgress?:ProgressReporter};
 type ExecutePolicy={bodyText?:string;omitBody?:boolean;expectedRelative?:string;optionalHeaders?:string[]};
 const value=(row:RecordRow,key:string)=>String(row.data[key]??"");
 export function aspiActivityDownloadUrl(activityId:string){
@@ -223,6 +223,7 @@ export class PortalEngine{
       catch{await report("evidence","failed","Daftar aktivitas awal ASPI tidak tersedia; Activity ID tidak ditebak.");}
       let signatureAuth="",token="",customerToken="",serviceSignature="";
       const serviceBody={...input.body};
+      const rawBodyText=typeof input.bodyText==="string"?input.bodyText:undefined;
       let registrationOutput:Record<string,unknown>|null=null,target:HitResult|undefined;
       const successful=(result:HitResult,field:string,message:string)=>{
         const body=this.object(result.body);
@@ -273,11 +274,11 @@ export class PortalEngine{
             else throw new AspiAutomationError("PRECONDITION_FAILED","Registrasi tidak menghasilkan bankCardToken atau accountNo.");
             await report("registration","completed",input.registration.path);
           }
-          const result=await execute(page!,PORTAL_URLS.signatureService,"/api/v1.0/utilities/signature-service","POST",{"Content-Type":"application/json","X-TIMESTAMP":timestamp,"X-CLIENT-SECRET":decrypt(value(input.client,"clientSecret")),"HttpMethod":input.method,"EndpoinUrl":signingPath,"AccessToken":token},serviceBody,undefined,{bodyText:omitBody?"":undefined});
+          const result=await execute(page!,PORTAL_URLS.signatureService,"/api/v1.0/utilities/signature-service","POST",{"Content-Type":"application/json","X-TIMESTAMP":timestamp,"X-CLIENT-SECRET":decrypt(value(input.client,"clientSecret")),"HttpMethod":input.method,"EndpoinUrl":signingPath,"AccessToken":token},serviceBody,undefined,{bodyText:omitBody?"":rawBodyText});
           serviceSignature=successful(result,"signature","Signature Service tidak menghasilkan signature.");
         },
         api_request:async()=>{
-          target=await execute(page!,targetUrl,input.path,input.method,headersFor(serviceSignature,input.externalId),serviceBody,input.parameters,{expectedRelative:signingPath,omitBody});
+          target=await execute(page!,targetUrl,input.path,input.method,headersFor(serviceSignature,input.externalId),serviceBody,input.parameters,{expectedRelative:signingPath,omitBody,bodyText:omitBody?undefined:rawBodyText});
         }
       };
       await executeWorkflow(nodes,Object.fromEntries(nodes.map(node=>[node.stage,async()=>{

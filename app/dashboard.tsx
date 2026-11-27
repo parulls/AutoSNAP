@@ -7,6 +7,7 @@ import { rangeForPeriod } from "./history-period";
 import { operatorLabel, useHistory } from "./use-history";
 import { can } from "./privileges";
 import { clientSimulatorHistoryLabel } from "./client-simulator-name";
+import IconButton from "./icon-button";
 
 type Target =
   | "Dev Site Client"
@@ -126,14 +127,13 @@ export default function Dashboard({
           }}
         />
 
-        <button
-          type="button"
-          className="secondary-button"
+        <IconButton
+          action="refresh"
           disabled={refreshing || history.loading}
           onClick={() => void refreshDashboard()}
-        >
-          {refreshing ? "Memperbarui…" : "Refresh"}
-        </button>
+          title={refreshing ? "Memperbarui…" : "Refresh"}
+          aria-label={refreshing ? "Memperbarui" : "Refresh"}
+        />
       </div>
 
       {history.error && (

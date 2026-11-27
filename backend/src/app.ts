@@ -796,11 +796,13 @@ export class AutoSnapController {
       if(!groups.has(scenario.group)||(!scenario.expectedCode?.includes("xx")&&scenario.expectedCode?.slice(3,5)!==serviceCode))return this.fail(res,clientError("Skenario tidak sesuai dengan API service yang dipilih."));
     }
     const readSecret=(field:string)=>{const stored=value(snapUser??undefined,field);if(!stored)throw clientError("Isi "+field+" pada Master Data > User SNAP terlebih dahulu.");return decrypt(stored);};
-    const body=prepareBody(input.body,method,config,value(client,"deviceId"),readSecret);
+    const prepared=prepareBody(input.body,method,config,value(client,"deviceId"),readSecret);
+    const body=prepared.body;
+    const bodyText=prepared.bodyText;
     resolveRequestPath(path,config?.parameters??[],dynamicParameters);
     // Registration data belongs to User SNAP. Reuse it when Balance Inquiry
     // does not provide an explicit account, so operators never retype secrets.
-    if(legacyBalance&&!negativeAccessToken&&snapUser&&!body.accountNo&&!body.bankCardToken&&!scenarioId?.endsWith(".3")&&!scenarioId?.endsWith(".4")){
+    if(!bodyText&&legacyBalance&&!negativeAccessToken&&snapUser&&!body.accountNo&&!body.bankCardToken&&!scenarioId?.endsWith(".3")&&!scenarioId?.endsWith(".4")){
       if(value(snapUser,"accountNo"))body.accountNo=decrypt(value(snapUser,"accountNo"));
       else if(value(snapUser,"bankCardToken"))body.bankCardToken=decrypt(value(snapUser,"bankCardToken"));
     }
@@ -815,14 +817,14 @@ export class AutoSnapController {
       if(!registrationEndpoint||!value(registrationEndpoint,"portalUrl")||typeof registrationRaw!=="string")return this.fail(res,clientError("Konfigurasi Card Registration otomatis belum lengkap di Master Data."));
       try{
         const parsed=prepareBody(registrationRaw,"POST",null,value(client,"deviceId"),readSecret);
-        if(!object(parsed))throw Error();
-        automaticRegistration={portalUrl:value(registrationEndpoint,"portalUrl"),path:value(registrationEndpoint,"path"),body:parsed};
+        if(parsed.bodyText||!object(parsed.body))throw Error();
+        automaticRegistration={portalUrl:value(registrationEndpoint,"portalUrl"),path:value(registrationEndpoint,"path"),body:parsed.body};
       }catch{return this.fail(res,clientError("Default Request Body Card Registration harus berupa object JSON valid dan lengkap."));}
       if(/\{\{[^}]+\}\}/.test(JSON.stringify(automaticRegistration.body)))return this.fail(res,clientError("Request Card Registration otomatis masih memiliki placeholder yang belum diisi."));
     }
-    if(/\{\{[^}]+\}\}/.test(JSON.stringify(body)))return this.fail(res,clientError("Masih ada placeholder yang belum diisi pada request."));
+    if(!bodyText&&/\{\{[^}]+\}\}/.test(JSON.stringify(body)))return this.fail(res,clientError("Masih ada placeholder yang belum diisi pada request."));
     const negativeFieldCase=scenarioId?.endsWith(".3")||scenarioId?.endsWith(".4");
-    if(isBalance&&!negativeFieldCase){
+    if(isBalance&&!negativeFieldCase&&!bodyText){
       const validationBody=automaticRegistration?{...body,bankCardToken:"AUTO_FROM_CARD_REGISTRATION"}:body;
       const errors=validateBalanceRequest(validationBody,useCase==="B2B2C"&&!!value(snapUser??undefined,"customerToken"));
       if(errors.length)return this.fail(res,clientError(errors.join(" ")));
@@ -870,7 +872,7 @@ export class AutoSnapController {
       await progress("api_request","completed",`${service.name} — simulasi selesai`);
     }else if(mode==="portal"){
       try{
-        result=await this.portal.hit({portalUrl:value(endpoint,"portalUrl"),path,method,body,client,user:snapUser!,externalId,extraHeaders:requestHeaders,authFlow:config?.authFlow,workflow:workflow.profile,omitBody:["GET","HEAD"].includes(method)||config?.requestBodyMode==="none"||config?.requestBodyMode==="optional"&&!String(input.body??"").trim(),serviceName:service.name,parameters:dynamicParameters,parameterDefinitions:config?.parameters,negativeAccessToken,signal:control.signal,onProgress:progress,registration:automaticRegistration?{...automaticRegistration,externalId:Date.now().toString()+String(Math.floor(Math.random()*1000000)).padStart(6,"0")}:null});
+        result=await this.portal.hit({portalUrl:value(endpoint,"portalUrl"),path,method,body,bodyText,client,user:snapUser!,externalId,extraHeaders:requestHeaders,authFlow:config?.authFlow,workflow:workflow.profile,omitBody:["GET","HEAD"].includes(method)||config?.requestBodyMode==="none"||config?.requestBodyMode==="optional"&&!String(input.body??"").trim(),serviceName:service.name,parameters:dynamicParameters,parameterDefinitions:config?.parameters,negativeAccessToken,signal:control.signal,onProgress:progress,registration:automaticRegistration?{...automaticRegistration,externalId:Date.now().toString()+String(Math.floor(Math.random()*1000000)).padStart(6,"0")}:null});
         activePortalSession=result.evidenceSession;
       }
       catch{result={status:null,outcome:"AUTOMATION_ERROR",body:{error:"Automasi Portal ASPI gagal. Periksa konfigurasi dan koneksi portal."},request:{method,path,portalUrl:value(endpoint,"portalUrl"),externalId,body}};}

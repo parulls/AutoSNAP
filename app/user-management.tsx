@@ -5,6 +5,7 @@ import type { Api, Operator, State } from "./model";
 import PasswordInput from "./password-input";
 import { can, normalizePrivileges, privilegeOptions } from "./privileges";
 import UiIcon from "./ui-icon";
+import IconButton from "./icon-button";
 
 export default function UserManagement({state,api,reload,setError,setNotice}:{state:State;api:Api;reload:()=>Promise<void>;setError:(s:string)=>void;setNotice:(s:string)=>void}){
   const [target,setTarget]=useState<Operator|"new"|null>(null),[busy,setBusy]=useState(false),[modalError,setModalError]=useState("");
@@ -31,11 +32,11 @@ export default function UserManagement({state,api,reload,setError,setNotice}:{st
   }
   const showPrivilegeEditor=canUpdate&&form.role!=="admin"&&(target==="new"||(target&&target.id!==state.user?.id)||isAdmin);
   return <section className="card master-card">
-    <div className="section-header"><div><h2>User AutoSNAP</h2><p>Kelola user sesuai privilege.</p></div>{canCreate&&<button className="primary-button" onClick={()=>open("new")}>Tambah Akun</button>}</div>
+    <div className="section-header"><div><h2>User AutoSNAP</h2><p>Kelola user sesuai privilege.</p></div>{canCreate&&<IconButton action="add" tone="primary" onClick={()=>open("new")} label="Tambah Akun" title="Tambah Akun" aria-label="Tambah Akun"/>}</div>
     <div className="table-wrap"><table><thead><tr><th>USER</th><th>ROLE</th><th>PRIVILEGE</th><th>STATUS</th><th>AKSI</th></tr></thead><tbody>{(state.operators??[]).map(user=><tr key={user.id}>
       <td><strong>{user.username}</strong>{user.id===state.user?.id&&<span className="cell-caption">Akun Anda</span>}</td>
       <td>{user.role==="admin"?"Admin":"Petugas"}</td><td><div className="privilege-list">{normalizePrivileges(user.privileges,user.role).map(key=><span key={key}>{privilegeOptions.find(item=>item.key===key)?.label??key}</span>)}</div></td><td><span className={`status-badge ${user.active?"passed":"skipped"}`}>{user.active?"Aktif":"Menunggu aktivasi / nonaktif"}</span></td>
-      <td><div className="inline-actions">{(canUpdate||user.id===state.user?.id)&&<button disabled={busy} onClick={()=>open(user)}>Kelola</button>}{canUpdate&&isAdmin&&user.id!==state.user?.id&&<button disabled={busy} onClick={()=>change(user,"active")}>{user.active?"Nonaktifkan":"Aktifkan"}</button>}{canDelete&&user.id!==state.user?.id&&<button disabled={busy} className="danger-action" onClick={()=>change(user,"delete")}>Hapus</button>}</div></td>
+      <td><div className="inline-actions">{(canUpdate||user.id===state.user?.id)&&<IconButton action="edit" disabled={busy} onClick={()=>open(user)} label="Kelola" title="Kelola"/>}{canUpdate&&isAdmin&&user.id!==state.user?.id&&<button type="button" className="text-button" disabled={busy} onClick={()=>change(user,"active")}>{user.active?"Nonaktifkan":"Aktifkan"}</button>}{canDelete&&user.id!==state.user?.id&&<IconButton action="delete" tone="danger" disabled={busy} onClick={()=>change(user,"delete")}/>}</div></td>
     </tr>)}</tbody></table></div>
     {target&&<div className="modal-backdrop"><form className="card edit-modal" onSubmit={save} role="dialog" aria-modal="true">
       <div className="modal-header"><div><h2>{target==="new"?"Tambah Akun":`Kelola Akun — ${target.username}`}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={()=>{setTarget(null);setModalError("");}}><UiIcon name="close"/></button></div>
