@@ -865,6 +865,8 @@ body:has(dialog[open]) .main-content { overflow:hidden; }
   border-radius: var(--radius);
   background: #f8fafc;
 }
+.workspace-doc-steps { margin: 0; padding-left: 1.15rem; display: flex; flex-direction: column; gap: var(--space-2); color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
+.workspace-doc-steps li { margin: 0; }
 .workspace-check { display: flex; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
 .workspace-check.passed strong { color: #166534; }
 .workspace-check.failed strong { color: #991b1b; }
@@ -917,6 +919,7 @@ body:has(dialog[open]) .main-content { overflow:hidden; }
 .workspace-request-heading h2,.workspace-request-heading p { margin:0; }
 .workspace-request-heading p { margin-top:2px; color:var(--text-secondary); font-size:12px; }
 .workspace-request-actions { padding-bottom:2px; border-bottom:1px solid var(--border); }
+.workspace-response-body { min-height: 420px; max-height: min(70vh, 720px); white-space: pre; }
 
 .kv-editor { display:grid; gap:10px; min-width:0; }
 .kv-table { min-width:0; overflow:hidden; border:1px solid var(--border); border-radius:var(--radius); background:white; }
@@ -936,6 +939,7 @@ body:has(dialog[open]) .main-content { overflow:hidden; }
 .workspace-dropzone:hover { border-color:var(--primary); background:var(--primary-soft); color:var(--primary); }
 .workspace-dropzone strong { color:var(--text-primary); font-size:14px; }
 .workspace-dropzone span { max-width:460px; font-size:12px; font-weight:400; }
+.workspace-import-input { display: none; }
 .import-summary { display:grid; justify-items:start; gap:10px; }
 .import-summary h3,.import-summary p { margin:0; }
 .import-summary .validation-box { width:100%; margin:0; }
@@ -947,7 +951,8 @@ body:has(dialog[open]) .main-content { overflow:hidden; }
 .environment-section { display:grid; gap:12px; padding:14px; border:1px solid var(--border); border-radius:var(--radius); background:#fff; }
 .check-row.compact { height:100%; min-height:var(--control-h); margin:0; padding:8px 10px; }
 .variable-add-grid { display:grid; grid-template-columns:minmax(150px,.7fr) minmax(200px,1fr) minmax(160px,.7fr) auto; align-items:end; gap:12px; }
-.variable-add-grid > button { white-space:nowrap; }
+.variable-add-grid > button,
+.variable-add-grid > .inline-actions { align-self: end; white-space: nowrap; }
 .variable-table code,.doc-parameters code { color:#1e3a8a; font:12px/1.5 Consolas,"Courier New",monospace; }
 .variable-table td:last-child { width:90px; }
 .doc-parameters { display:grid; gap:6px; }

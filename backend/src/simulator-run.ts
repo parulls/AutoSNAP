@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseService, RecordRow } from "./database.service";
 import type { Operator } from "./accounts";
 import { decrypt, redact } from "./security";
+import { jsonDocumentError } from "./json-limit";
 import { inspectPdfProvenance, pdfContentSha256, pdfEvidenceFingerprint, validateAspiDownloadPdf } from "./aspi-evidence";
 import { ASPI_SERVICE_NAME_MAX, buildClientSimulatorServiceName, buildSimulatorActivityEvidence, clientSimulatorDispatchOutcome, clientSimulatorServiceLabel, evaluateClientSimulator, normalizeClientSimulatorComponent, officialActivityId, type ClientSimulatorFormInput, type ClientSimulatorPortalResult } from "./aspi-client-simulator";
 import { finalOutcome, isHttpResponse } from "./test-evaluation";
@@ -215,6 +216,8 @@ export async function runClientSimulator(db:DatabaseService,records:RecordRow[],
   if(!claimedExternal.length)throw {error:"X-EXTERNAL-ID sudah dipakai pada hari ini. Buat pengujian baru agar ID tidak bertabrakan.",status:409};
 
   const bodyText=typeof overrides.body==="string"?overrides.body:typeof service.data.defaultBody==="string"?service.data.defaultBody:typeof service.data.requestBody==="string"?String(service.data.requestBody):"{}";
+  const bodyTooLarge=jsonDocumentError(bodyText,"JSON");
+  if(bodyTooLarge)throw {error:bodyTooLarge,status:413};
   if(bodyText.includes("replaced_in_prescript"))throw {error:"Request body masih berisi replaced_in_prescript. Di koleksi SNAP Batubara: partnerServiceId dan prefix_real = 9296, additionalInfo.clientid = 51.",status:400};
   if(!channelId.trim())throw {error:"CHANNEL-ID wajib diisi untuk form Client Simulator ASPI.",status:400};
   if(!deviceId.trim())throw {error:"X-DEVICE-ID wajib. Bank Sumut menolak request tanpa header ini. Koleksi SNAP Batubara memakai h2hBatubara.",status:400};

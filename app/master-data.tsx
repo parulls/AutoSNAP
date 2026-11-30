@@ -211,7 +211,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
       return;
     }
     if (kind === "api_workspace_user") {
-      setDraft(item ? { name: item.name, parentId: "", data: { ...item.data } } : { name: "", parentId: "", data: { username: "", email: "", team: "", description: "", active: true } });
+      setDraft(item ? { name: item.name, parentId: "", data: { username: value(item, "username"), email: value(item, "email") } } : { name: "", parentId: "", data: { username: "", email: "" } });
       return;
     }
     setDraft(item ? { name: item.name, parentId: item.parentId ?? "", data: { ...item.data, email: value(item, "email") || value(item, "username"), password: "" } } : { name: "", parentId: "", data: { email: "", password: "" } });
@@ -379,7 +379,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
         const linkedSim = state.records.filter((x) => x.kind === "sim_service" && x.parentId === item.id);
         return <tr key={item.id}>
           <td><strong>{item.name}</strong>{incomplete && <span className="cell-caption">Belum dilengkapi</span>}</td>
-          <td className="detail-cell">{kind === "snap_user" ? (value(item, "email") || "—") : kind === "api_workspace_user" ? <>{value(item, "username")}<span className="cell-caption">{[value(item, "email"), value(item, "team")].filter(Boolean).join(" · ") || "Tanpa email / unit"}</span><span className={`status-badge ${item.data.active === false ? "cancelled" : "completed"}`}>{item.data.active === false ? "NONAKTIF" : "AKTIF"}</span></> : kind === "dev_site" ? <>{incomplete ? "Pilih Lengkapi untuk menghubungkan User SNAP" : users.find((x) => x.id === value(item, "defaultUserId"))?.name ?? "—"}<span className="cell-caption">{[incomplete ? "Client tersimpan" : "ASPI Sandbox", fieldOf(siteClient, "channelId") && `CHANNEL-ID ${fieldOf(siteClient, "channelId")}`, fieldOf(siteClient, "deviceId") && `X-DEVICE-ID ${fieldOf(siteClient, "deviceId")}`].filter(Boolean).join(" · ")}</span></> : kind === "sim_provider" ? <>{value(item, "baseUrl") || "—"}<span className="cell-caption">{[value(item, "channelId") && `CHANNEL-ID ${value(item, "channelId")}`, value(item, "deviceId") && `X-DEVICE-ID ${value(item, "deviceId")}`, value(item, "partnerId") && `X-PARTNER-ID ${value(item, "partnerId")}`].filter(Boolean).join(" · ") || "Header identitas belum diisi"}</span><span className="cell-caption">AT {String(item.data.signatureAccessTokenMode ?? "FUNCTION")} · SVC {String(item.data.signatureServiceMode ?? "FUNCTION")} · {linkedSim.length} service</span></> : <>{[value(item, "method"), value(item, "path")].filter(Boolean).join(" ") || "—"}<span className="cell-caption">{value(item, "portalUrl") || "URL Aplikasi Pengujian belum diisi"}</span><span className="cell-caption">{linkedServices.map((service) => service.name).join(" · ") || "Belum ada konfigurasi layanan"}</span></>}</td>
+          <td className="detail-cell">{kind === "snap_user" ? (value(item, "email") || "—") : kind === "api_workspace_user" ? <>{value(item, "username")}<span className="cell-caption">{value(item, "email") || "Tanpa email"}</span></> : kind === "dev_site" ? <>{incomplete ? "Pilih Lengkapi untuk menghubungkan User SNAP" : users.find((x) => x.id === value(item, "defaultUserId"))?.name ?? "—"}<span className="cell-caption">{[incomplete ? "Client tersimpan" : "ASPI Sandbox", fieldOf(siteClient, "channelId") && `CHANNEL-ID ${fieldOf(siteClient, "channelId")}`, fieldOf(siteClient, "deviceId") && `X-DEVICE-ID ${fieldOf(siteClient, "deviceId")}`].filter(Boolean).join(" · ")}</span></> : kind === "sim_provider" ? <>{value(item, "baseUrl") || "—"}<span className="cell-caption">{[value(item, "channelId") && `CHANNEL-ID ${value(item, "channelId")}`, value(item, "deviceId") && `X-DEVICE-ID ${value(item, "deviceId")}`, value(item, "partnerId") && `X-PARTNER-ID ${value(item, "partnerId")}`].filter(Boolean).join(" · ") || "Header identitas belum diisi"}</span><span className="cell-caption">AT {String(item.data.signatureAccessTokenMode ?? "FUNCTION")} · SVC {String(item.data.signatureServiceMode ?? "FUNCTION")} · {linkedSim.length} service</span></> : <>{[value(item, "method"), value(item, "path")].filter(Boolean).join(" ") || "—"}<span className="cell-caption">{value(item, "portalUrl") || "URL Aplikasi Pengujian belum diisi"}</span><span className="cell-caption">{linkedServices.map((service) => service.name).join(" · ") || "Belum ada konfigurasi layanan"}</span></>}</td>
           <td>{new Date(item.updatedAt).toLocaleDateString("id-ID")}</td>
           {canMutate && <td><div className="inline-actions">
             {kind === "dev_site" && !incomplete && <IconButton action="detail" disabled={busy} onClick={() => setDetailSiteId(item.id)} />}
@@ -399,7 +399,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
 
     {kind === "endpoint" && <p className="helper">Dev Site Endpoint terpisah dari Penyedia Client Simulator. Kelola API Service Dev Site juga dari Detail Dev Site Client.</p>}
     {kind === "sim_provider" && <p className="helper">Client Secret dan Private Key disimpan terenkripsi. Kelola API Service dari tombol Detail pada penyedia.</p>}
-    {kind === "api_workspace_user" && <p className="helper">User aktif dapat dipilih sebelum request API Workspace dikirim. Nama dan ID disalin ke History Testing agar audit tetap terbaca jika data user diubah atau dihapus.</p>}
+    {kind === "api_workspace_user" && <p className="helper">Nama dan username dapat dipilih sebelum request API Workspace dikirim. Keduanya disalin ke History Testing dan tetap terbaca jika data user diubah atau dihapus.</p>}
 
     {pendingDelete && <div className={`modal-backdrop ${detailProvider || detailSite || editing || serviceEditor || connection ? "confirm" : "nested"}`} onClick={(event) => { if (event.target === event.currentTarget && !busy) setPendingDelete(null); }}><div className="card edit-modal modal-md" role="dialog" aria-modal="true" aria-labelledby="delete-title" onClick={(event) => event.stopPropagation()}>
       <div className="modal-header"><div><h2 id="delete-title">Konfirmasi Hapus</h2><p>{pendingDelete.name}</p></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={() => setPendingDelete(null)}><UiIcon name="close" /></button></div>
@@ -415,11 +415,8 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
           <label className="form-field"><span>Nama *</span><input required maxLength={120} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
           {kind === "snap_user" && <>{field("displayUsername", "Username User SNAP")}{field("email", "Email SNAP")}{field("password", "Password SNAP", false, true)}</>}
           {kind === "api_workspace_user" && <>
-            {field("username", "Username / ID *", false, false, 80)}
+            {field("username", "Username *", false, false, 80)}
             {field("email", "Email", false, false, 160)}
-            {field("team", "Departemen", false, false, 120)}
-            <label className="form-field"><span>Status</span><select value={draft.data.active === false ? "inactive" : "active"} onChange={(e) => patch("active", e.target.value === "active")}><option value="active">Aktif</option><option value="inactive">Nonaktif</option></select></label>
-            <label className="form-field wide"><span>Catatan</span><textarea rows={4} maxLength={500} value={String(draft.data.description ?? "")} onChange={(e) => patch("description", e.target.value)} /></label>
           </>}
           {kind === "sim_provider" && <>
             {field("baseUrl", "Base URL (HTTPS) *")}

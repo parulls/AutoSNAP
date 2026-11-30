@@ -4,11 +4,14 @@ export const runtime="nodejs";
 export const dynamic="force-dynamic";
 export const maxDuration=300;
 
+// Matches backend JSON_RPC_BYTES: a 1 MB JSON document plus escaping and the request envelope.
+const JSON_RPC_BYTES=2*1024*1024;
+
 async function readBoundedBody(request:NextRequest){
   const reader=request.body?.getReader();
   if(!reader)return "";
   const chunks:Uint8Array[]=[];let length=0;
-  try{while(true){const item=await reader.read();if(item.done)break;length+=item.value.byteLength;if(length>256*1024){await reader.cancel();throw new RangeError("Body too large");}chunks.push(item.value);}}
+  try{while(true){const item=await reader.read();if(item.done)break;length+=item.value.byteLength;if(length>JSON_RPC_BYTES){await reader.cancel();throw new RangeError("Body too large");}chunks.push(item.value);}}
   finally{reader.releaseLock();}
   return Buffer.concat(chunks).toString("utf8");
 }
@@ -39,7 +42,7 @@ async function forward(request:NextRequest){
     for(const value of upstream.headers.getSetCookie())responseHeaders.append("Set-Cookie",value);
     return new Response(upstream.body,{status:upstream.status,headers:responseHeaders});
   }catch(error){
-    if(error instanceof RangeError)return Response.json({error:"Ukuran request maksimal 256 KB."},{status:413});
+    if(error instanceof RangeError)return Response.json({error:"Ukuran request melebihi batas. JSON maksimal 1 MB.",code:"PAYLOAD_TOO_LARGE"},{status:413});
     if(error instanceof Error&&(error.name==="TimeoutError"||error.name==="AbortError")){
       return Response.json({error:"Batas waktu menunggu backend tercapai. Status proses belum dapat dipastikan; periksa History Testing sebelum mencoba ulang agar request tidak terkirim dua kali.",code:"UPSTREAM_TIMEOUT"},{status:504});
     }

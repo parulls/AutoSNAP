@@ -90,8 +90,23 @@ export class AutoSnapController {
       console.error("[DATABASE_SCHEMA_ERROR]",e.message??e.detail??e.error);
       const relation=/relation "([^"]+)" does not exist/i.exec(e.message??"");
       const missing=relation?.[1]??"";
-      const workspace=/autosnap_api_/i.test(missing)||/autosnap_api_/i.test(e.message??"");
-      return res.status(503).json({error:workspace?"Tabel API Workspace belum ada di database. Terapkan migrasi API Workspace, lalu muat ulang.":pgCode==="42P01"?"Tabel database yang diperlukan belum ada. Terapkan migrasi, lalu coba lagi.":"Skema database belum lengkap (kolom hilang). Terapkan migrasi evidence PDF / leases, lalu coba Proses Ulang Bukti lagi.",code:"DATABASE_SCHEMA_ERROR"});
+      const column=/column "([^"]+)"(?: of relation "([^"]+)")?/i.exec(e.message??"");
+      const columnName=column?.[1]??"";
+      const relationName=column?.[2]||missing;
+      const workspace=/autosnap_api_/i.test(relationName)||/autosnap_api_/i.test(e.message??"");
+      const evidence=/evidence|lease/i.test(`${relationName} ${columnName}`);
+      const errorText=workspace&&pgCode==="42P01"
+        ?"Tabel API Workspace belum ada di database. Terapkan migrasi API Workspace, lalu muat ulang."
+        :workspace&&columnName
+          ?`Kolom ${columnName} pada API Workspace belum ada. Terapkan migrasi API Workspace, lalu muat ulang.`
+          :pgCode==="42P01"
+            ?"Tabel database yang diperlukan belum ada. Terapkan migrasi, lalu coba lagi."
+            :evidence
+              ?"Skema bukti PDF atau lease belum lengkap. Terapkan migrasi evidence PDF / leases, lalu coba lagi."
+              :columnName
+                ?`Kolom ${columnName} belum ada di database. Terapkan migrasi yang sesuai, lalu coba lagi.`
+                :"Skema database belum lengkap (kolom hilang). Terapkan migrasi, lalu coba lagi.";
+      return res.status(503).json({error:errorText,code:"DATABASE_SCHEMA_ERROR"});
     }
     if(pgCode){
       console.error(`[DATABASE_ERROR_${pgCode}]`,e.message??e.detail??e.error);
@@ -338,6 +353,7 @@ export class AutoSnapController {
     return run;
   }
   private canDownloadEvidence(operator:Operator,run:RunRow){
+    if(run.mode==="api_workspace")return false;
     return run.mode==="client_sim"?can(operator,"client_simulator"):can(operator,"dev_site");
   }
   private requireCrossUserConfirm(run:RunRow,operator:Operator,input:Input,actionLabel:string){
@@ -413,6 +429,7 @@ export class AutoSnapController {
     const ownerId=run.operator_id;
     if(!ownerId)return this.fail(res,clientError("History ini tidak memiliki operator_id; proses ulang ditolak agar kepemilikan tidak berubah.",409));
     const request=object(run.request_json)?run.request_json:{};
+    if(run.mode==="api_workspace")return this.fail(res,clientError("History API Workspace tidak memiliki bukti PDF ASPI. Request tidak dijalankan ulang.",409));
     if(run.mode==="client_sim")return await this.retryClientSimulatorEvidence(res,run,operator,input);
     if(!can(operator,"dev_site"))return this.fail(res,clientError("Anda tidak memiliki privilege Dev Site Client.",403));
     const evaluation=object(request.evaluation)?request.evaluation:{};
@@ -596,20 +613,16 @@ export class AutoSnapController {
     if(kind==="api_workspace_user"){
       const username=String(data.username??"").trim().replace(/[ \t\f\v]+/g," ");
       const email=String(data.email??"").trim().toLowerCase();
-      const team=String(data.team??"").trim().replace(/[ \t\f\v]+/g," ");
-      const description=String(data.description??"").trim();
       if(!username)return this.fail(res,clientError("Username / ID User API Workspace wajib diisi."));
       if(username.length>80||/[\r\n]/.test(username))return this.fail(res,clientError("Username / ID User API Workspace maksimal 80 karakter tanpa baris baru."));
       if(email&&!/^\S+@\S+\.\S+$/.test(email))return this.fail(res,clientError("Email User API Workspace harus valid jika diisi."));
       if(email&&rows.some(row=>row.kind==="api_workspace_user"&&row.id!==id&&String(row.data.email??"").trim().toLowerCase()===email))return this.fail(res,clientError("Email User API Workspace sudah digunakan.",409));
       if(rows.some(row=>row.kind==="api_workspace_user"&&row.id!==id&&String(row.data.username??"").trim().toLowerCase()===username.toLowerCase()))return this.fail(res,clientError("Username / ID User API Workspace sudah digunakan.",409));
-      if(team.length>120)return this.fail(res,clientError("Unit / Tim maksimal 120 karakter."));
-      if(description.length>500)return this.fail(res,clientError("Catatan maksimal 500 karakter."));
       data.username=username;
       data.email=email;
-      data.team=team;
-      data.description=description;
-      data.active=data.active!==false;
+      delete data.team;
+      delete data.description;
+      delete data.active;
     }
     if(kind==="service"&&data.config)validateConfig(data.config);
     if(kind==="service"&&data.code&&!/^\d{2}$/.test(String(data.code)))return this.fail(res,clientError("Service code harus dua digit."));

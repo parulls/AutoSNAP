@@ -4,10 +4,10 @@ import {useEffect,useState} from "react";
 import type {Api,HistoryFilters,Run} from "./model";
 import type {HistoryRange} from "./history-period";
 
-type Summary={total:number;dev:number;simulator:number;passed:number;completed:number;failed:number;errors:number;cancelled:number;running:number};
+type Summary={total:number;dev:number;simulator:number;workspace:number;passed:number;completed:number;failed:number;errors:number;cancelled:number;running:number};
 type OperatorStat={operator_id:string|null;name:string;username:string;role:string;total:number;passed:number;failed:number;completed:number};
 type HistoryData={runs:Run[];total:number;summary:Summary;byOperator:OperatorStat[];scope:string};
-const empty:HistoryData={runs:[],total:0,summary:{total:0,dev:0,simulator:0,passed:0,completed:0,failed:0,errors:0,cancelled:0,running:0},byOperator:[],scope:"mine"};
+const empty:HistoryData={runs:[],total:0,summary:{total:0,dev:0,simulator:0,workspace:0,passed:0,completed:0,failed:0,errors:0,cancelled:0,running:0},byOperator:[],scope:"mine"};
 
 export function useHistory(api:Api,range:HistoryRange,mode:string,search:string,offset:number,limit:number,revision:unknown,filters:HistoryFilters={}){
   const [result,setResult]=useState<{key:string;data:HistoryData;error:string}|null>(null);
@@ -26,6 +26,7 @@ export function useHistory(api:Api,range:HistoryRange,mode:string,search:string,
       if(filters.operatorSearch)payload.operatorSearch=filters.operatorSearch;
       if(filters.serviceId)payload.serviceId=filters.serviceId;
       if(filters.endpointId)payload.endpointId=filters.endpointId;
+      if(filters.workspaceUserId)payload.workspaceUserId=filters.workspaceUserId;
       void api("getHistory",payload).then(data=>{
         if(active)setResult({key,data:{...empty,...(data as unknown as HistoryData),byOperator:Array.isArray((data as {byOperator?:unknown}).byOperator)?(data as {byOperator:OperatorStat[]}).byOperator:[]},error:""});
       }).catch(error=>{if(active)setResult({key,data:empty,error:(error as Error).message});});

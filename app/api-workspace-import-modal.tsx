@@ -6,6 +6,7 @@ import AppModal from "./app-modal";
 import UiIcon from "./ui-icon";
 
 type Summary = { kind: string; requests: number; folders: number; variables: number; warnings: string[] };
+const POSTMAN_FILE_BYTES = 1024 * 1024;
 
 export default function ApiWorkspaceImportModal({ open, api, onClose, onImported, setError }: {
   open: boolean;
@@ -44,7 +45,6 @@ export default function ApiWorkspaceImportModal({ open, api, onClose, onImported
   return <AppModal
     open={open}
     title="Impor dari Postman"
-    description="Mendukung Postman Collection v2.0/v2.1 dan Postman Environment JSON. Folder, request, auth, header, query, body, dan variable dipertahankan."
     busy={busy}
     onClose={close}
     footer={<><button type="button" className="secondary-button" disabled={busy} onClick={close}>{summary ? "Tutup" : "Batal"}</button>{!summary && <button type="button" className="primary-button" disabled={busy || !document} onClick={() => void submit()}>{busy ? "Mengimpor…" : "Impor sekarang"}</button>}</>}
@@ -53,12 +53,12 @@ export default function ApiWorkspaceImportModal({ open, api, onClose, onImported
       <button type="button" className="workspace-dropzone" onClick={() => inputRef.current?.click()}>
         <UiIcon name="download" size={22} />
         <strong>{fileName || "Pilih file JSON"}</strong>
-        <span>Maksimal 210 KB. File diproses dan divalidasi di server AutoSNAP.</span>
+        <span>Maksimal 1 MB. File diproses dan divalidasi di server AutoSNAP.</span>
       </button>
-      <input ref={inputRef} className="sr-only" type="file" accept="application/json,.json" onChange={event => {
+      <input ref={inputRef} className="workspace-import-input" type="file" accept="application/json,.json" aria-label="File Postman JSON" onChange={event => {
         const file = event.target.files?.[0];
         if (!file) return;
-        if (file.size > 210000) { setError("File Postman maksimal 210 KB."); event.target.value = ""; return; }
+        if (file.size > POSTMAN_FILE_BYTES) { setError("File Postman maksimal 1 MB."); event.target.value = ""; return; }
         const reader = new FileReader();
         reader.onload = () => { setFileName(file.name); setDocument(String(reader.result ?? "")); };
         reader.onerror = () => setError("File Postman tidak dapat dibaca.");

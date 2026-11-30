@@ -10,12 +10,18 @@ import {
   workspaceAddressIssue, workspaceError, workspaceUrlIssue, type SpecOperation, type WorkspaceCheck, type WorkspaceDraft,
 } from "./api-workspace-core";
 import { parsePostman } from "./postman-import";
+import { JSON_DOCUMENT_BYTES } from "./json-limit";
 
 type Actor = { id: string; role: string; privileges?: unknown };
 type Input = Record<string, unknown>;
 
 function text(value: unknown, max: number) {
   return String(value ?? "").trim().slice(0, max);
+}
+function businessCode(body: unknown) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const code = (body as { responseCode?: unknown }).responseCode;
+  return typeof code === "string" && code.trim() ? code.trim().slice(0, 40) : null;
 }
 function admin(user: Actor) {
   return normalizeRole(user.role) === "admin";
@@ -58,11 +64,11 @@ export class ApiWorkspace {
 
   private async state(user: Actor) {
     const collections = await this.db.query("SELECT id,name,description,sort_order,created_at,updated_at FROM autosnap_api_collections WHERE owner_id=$1 ORDER BY sort_order,name", [user.id]);
-    const requests = await this.db.query("SELECT id,collection_id,name,description,folder_path,sort_order,spec_operation_id,draft,updated_at FROM autosnap_api_requests WHERE owner_id=$1 ORDER BY sort_order,name", [user.id]);
+    const requests = await this.db.query("SELECT r.id,r.collection_id,r.name,r.description,r.folder_path,r.sort_order,r.spec_operation_id,o.specification_id,r.draft,r.updated_at FROM autosnap_api_requests r LEFT JOIN autosnap_api_spec_operations o ON o.id=r.spec_operation_id WHERE r.owner_id=$1 ORDER BY r.sort_order,r.name", [user.id]);
     const environments = await this.db.query("SELECT id,name,is_production,updated_at FROM autosnap_api_environments WHERE owner_id=$1 ORDER BY name", [user.id]);
     const variables = await this.db.query<{ id: string; environment_id: string; var_key: string; sensitive: boolean; value_encrypted: string }>("SELECT v.id,v.environment_id,v.var_key,v.sensitive,v.value_encrypted FROM autosnap_api_environment_variables v JOIN autosnap_api_environments e ON e.id=v.environment_id WHERE e.owner_id=$1 ORDER BY v.var_key", [user.id]);
     const specifications = await this.db.query("SELECT s.id,s.name,s.version,s.format,s.source_name,s.byte_size,s.updated_at,(SELECT COUNT(*)::int FROM autosnap_api_spec_operations o WHERE o.specification_id=s.id) AS operations FROM autosnap_api_specifications s WHERE s.owner_id=$1 ORDER BY s.updated_at DESC", [user.id]);
-    const workspaceUsers = await this.db.query<{ id: string; name: string; data: Record<string, unknown> }>("SELECT id,name,data FROM autosnap_records WHERE kind='api_workspace_user' AND COALESCE((data->>'active')::boolean,TRUE)=TRUE ORDER BY name,updated_at DESC");
+    const workspaceUsers = await this.db.query<{ id: string; name: string; data: Record<string, unknown> }>("SELECT id,name,data FROM autosnap_records WHERE kind='api_workspace_user' ORDER BY name,updated_at DESC");
     return {
       collections, requests, specifications,
       workspaceUsers: workspaceUsers.map(item => ({
@@ -70,7 +76,6 @@ export class ApiWorkspace {
         name: item.name,
         username: text(item.data.username, 80),
         email: text(item.data.email, 160),
-        team: text(item.data.team, 120),
       })),
       environments: environments.map(item => ({
         ...item,
@@ -274,7 +279,7 @@ export class ApiWorkspace {
     if (format === "pdf") {
       const bytes = Buffer.from(text(input.dataBase64, 200000), "base64");
       if (bytes.length < 5 || bytes.subarray(0, 5).toString() !== "%PDF-") throw workspaceError("File bukan PDF.");
-      if (bytes.length > 120000) throw workspaceError("PDF maksimal 120 KB agar muat pada batas request AutoSNAP. PDF tidak diurai menjadi endpoint.");
+      if (bytes.length > 120000) throw workspaceError("PDF maksimal 120 KB. PDF tidak diurai menjadi endpoint.");
       const name = text(input.name, 120) || text(input.sourceName, 120) || "Dokumentasi PDF";
       await this.db.query("INSERT INTO autosnap_api_specifications (id,owner_id,name,version,format,source_name,document,pdf_data,byte_size,created_at,updated_at) VALUES ($1,$2,$3,$4,'pdf',$5,NULL,$6,$7,$8,$8)", [id, user.id, name, text(input.version, 40) || "1", text(input.sourceName, 180), bytes, bytes.length, now]);
       await writeAudit(this.db, user.id, "workspace_spec_import", "api_specification", id, { format: "pdf", name });
@@ -346,7 +351,7 @@ export class ApiWorkspace {
     const workspaceUserId = text(input.workspaceUserId, 80);
     if (!workspaceUserId) throw workspaceError("Pilih User API Workspace sebelum mengirim request.");
     const workspaceUser = await this.db.one<{ id: string; name: string; data: Record<string, unknown> }>("SELECT id,name,data FROM autosnap_records WHERE id=$1 AND kind='api_workspace_user'", [workspaceUserId]);
-    if (!workspaceUser || workspaceUser.data.active === false) throw workspaceError("User API Workspace tidak ditemukan atau sudah nonaktif.", 400);
+    if (!workspaceUser) throw workspaceError("User API Workspace tidak ditemukan.", 400);
     const workspaceUserIdentifier = text(workspaceUser.data.username || workspaceUser.data.email, 160);
     const savedId = text(input.requestId, 80);
     let collectionId: string | null = null;
@@ -371,6 +376,7 @@ export class ApiWorkspace {
     let bodyText = "";
     const responseHeaders: Record<string, string> = {};
     let endpoint = draft.url;
+    let outboundBody: string | undefined;
     const started = Date.now();
     try {
       const url = buildRequestUrl(draft, loaded.variables);
@@ -383,18 +389,18 @@ export class ApiWorkspace {
       }
       endpoint = publicEndpoint(url);
       const headers = buildRequestHeaders(draft, loaded.variables);
-      const body = buildRequestBody(draft, loaded.variables);
-      applySignature(headers, draft, loaded.variables, body);
+      outboundBody = buildRequestBody(draft, loaded.variables);
+      applySignature(headers, draft, loaded.variables, outboundBody);
       const timeout = Math.min(20000, Math.max(1000, Number(input.timeoutMs ?? 15000) || 15000));
-      const response = await this.http(url, { method: draft.method, headers, body, redirect: "manual", signal: AbortSignal.timeout(timeout) });
+      const response = await this.http(url, { method: draft.method, headers, body: outboundBody, redirect: "manual", signal: AbortSignal.timeout(timeout) });
       durationMs = Date.now() - started;
       if (response.status >= 300 && response.status < 400) throw workspaceError(`Redirect HTTP ${response.status} ditolak. API Workspace tidak mengikuti lokasi lain.`);
       httpStatus = response.status;
       response.headers.forEach((value, key) => { responseHeaders[key] = value; });
       const bytes = Buffer.from(await response.arrayBuffer());
       responseBytes = bytes.length;
-      bodyText = bytes.subarray(0, 200000).toString("utf8");
-      if (bytes.length > 200000) bodyText += "\n… response dipotong karena melebihi 200 KB.";
+      bodyText = bytes.subarray(0, JSON_DOCUMENT_BYTES).toString("utf8");
+      if (bytes.length > JSON_DOCUMENT_BYTES) bodyText += "\n… response dipotong karena melebihi 1 MB.";
     } catch (error) {
       durationMs = Date.now() - started;
       transportError = error instanceof Error && error.name === "TimeoutError" ? "Batas waktu request tercapai. Server tidak membalas." : error && typeof error === "object" && "error" in error ? String((error as { error: string }).error) : "Koneksi ke server gagal.";
@@ -406,16 +412,30 @@ export class ApiWorkspace {
       expectedResponseCode: draft.expectedResponseCode ?? operation?.expectedResponseCode ?? null,
       responseSchema: operation?.responseSchema ?? null,
       requiredHeaders: operation?.requiredHeaders ?? [],
+      requestSchema: operation ? operation.requestSchema ?? null : undefined,
+      requestBodyText: draft.bodyMode === "json" ? outboundBody ?? "" : null,
       maxDurationMs: draft.maxDurationMs,
       transportError,
     });
     const outcome = validationOutcome(checks);
     const historyId = randomUUID();
     const storedHeaders = redactExchange(responseHeaders);
-    const storedBody = redactExchange(bodyText.length > 100000 ? bodyText.slice(0, 100000) : (() => { try { return JSON.parse(bodyText); } catch { return bodyText; } })());
+    const storedBody = redactExchange((() => { try { return JSON.parse(bodyText); } catch { return bodyText; } })());
     const storedRequest = redactExchange({ method: draft.method, url: endpoint, headerNames: draft.headers.filter(item => item.enabled).map(item => item.key), bodyMode: draft.bodyMode });
+    const responseCode = businessCode(storedBody);
+    const sharedStatus = transportError ? "AUTOMATION_ERROR" : outcome === "passed" ? "PASSED" : outcome === "failed" ? "FAILED" : "COMPLETED";
+    const account = await this.db.one<{ name: string; username: string; role: string }>("SELECT name,username,role FROM autosnap_users WHERE id=$1", [user.id]);
+    const createdAt = new Date().toISOString();
+    const requestJson = {
+      mode: "api_workspace",
+      operator: { id: user.id, name: account?.name ?? "", username: account?.username ?? "", role: normalizeRole(account?.role ?? user.role) ?? "petugas" },
+      context: { service: name, environment: loaded.environment.name, endpoint, method: draft.method, workspaceUser: workspaceUser.name, workspaceUserId: workspaceUser.id, validation: outcome, requestId: savedId || null },
+      checks, request: storedRequest,
+    };
+    const responseJson = { headers: storedHeaders, body: storedBody, error: transportError ?? "" };
     await this.db.transaction(async query => {
-      await query("INSERT INTO autosnap_api_request_history (id,owner_id,workspace_user_id,workspace_user_name,workspace_user_identifier,collection_id,request_id,api_name,method,endpoint,environment_name,http_status,duration_ms,response_bytes,validation_status,error_message,request_redacted,response_redacted,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19)", [historyId, user.id, workspaceUser.id, workspaceUser.name, workspaceUserIdentifier, collectionId, savedId || null, name, draft.method, endpoint.slice(0, 500), loaded.environment.name, httpStatus, durationMs, responseBytes, outcome, (transportError ?? "").slice(0, 500), JSON.stringify(storedRequest), JSON.stringify({ headers: storedHeaders, body: storedBody }), new Date().toISOString()]);
+      await query("INSERT INTO autosnap_runs (id,operator_id,client_id,project_id,environment_id,user_id,service_id,endpoint_id,scenario_id,mode,status,http_status,response_code,expected_code,duration_ms,request_json,response_json,notes,created_at) VALUES ($1,$2,'api-workspace',$3,'api-workspace',$4,$5,'api-workspace',NULL,'api_workspace',$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13,$14)", [historyId, user.id, collectionId || "api-workspace", workspaceUser.id, savedId || "api-workspace", sharedStatus, httpStatus, responseCode, text(draft.expectedResponseCode, 40) || null, durationMs, JSON.stringify(requestJson), JSON.stringify(responseJson), `${draft.method} ${name}`.slice(0, 500), createdAt]);
+      await query("INSERT INTO autosnap_api_request_history (id,owner_id,workspace_user_id,workspace_user_name,workspace_user_identifier,collection_id,request_id,run_id,api_name,method,endpoint,environment_name,http_status,duration_ms,response_bytes,validation_status,error_message,request_redacted,response_redacted,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$1,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19)", [historyId, user.id, workspaceUser.id, workspaceUser.name, workspaceUserIdentifier, collectionId, savedId || null, name, draft.method, endpoint.slice(0, 500), loaded.environment.name, httpStatus, durationMs, responseBytes, outcome, (transportError ?? "").slice(0, 500), JSON.stringify(storedRequest), JSON.stringify(responseJson), createdAt]);
       for (const check of checks) await query("INSERT INTO autosnap_api_test_results (id,history_id,name,status,detail) VALUES ($1,$2,$3,$4,$5)", [randomUUID(), historyId, check.name, check.status, check.detail.slice(0, 2000)]);
     });
     await writeAudit(this.db, user.id, "workspace_send", "api_request", savedId || historyId, { method: draft.method, endpoint, httpStatus, outcome, workspaceUserId: workspaceUser.id, workspaceUserName: workspaceUser.name });

@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import type { Api, State } from "./model";
+import { useCallback, useEffect, useState } from "react";
+import type { Api, HistoryFilters, Run, State } from "./model";
 import { can } from "./privileges";
+import { operatorLabel, useHistory } from "./use-history";
 import UiIcon from "./ui-icon";
 import AppModal from "./app-modal";
 import IconButton from "./icon-button";
@@ -28,14 +29,13 @@ type Draft = {
   expectedResponseCode: string;
   maxDurationMs: string;
 };
-type RequestRow = { id: string; collection_id: string; name: string; description: string; folder_path: string; sort_order: number; spec_operation_id: string | null; draft: Draft };
+type RequestRow = { id: string; collection_id: string; name: string; description: string; folder_path: string; sort_order: number; spec_operation_id: string | null; specification_id?: string | null; draft: Draft };
 type Collection = { id: string; name: string; description: string };
 type Environment = WorkspaceEnvironment;
 type Spec = { id: string; name: string; version: string; format: string; source_name: string; operations: number };
 type Operation = { id: string; method: string; path: string; summary: string; detail: Record<string, unknown> };
 type Check = { name: string; status: "passed" | "failed" | "warning" | "not_executed"; detail: string };
-type WorkspaceUser = { id: string; name: string; username: string; email: string; team: string };
-type HistoryRow = { id: string; request_id: string | null; api_name: string; method: string; endpoint: string; environment_name: string; http_status: number | null; duration_ms: number | null; validation_status: string; error_message: string; created_at: string; owner_id: string; workspace_user_id: string | null; workspace_user_name: string; workspace_user_identifier: string; operator_name: string; operator_username: string };
+type WorkspaceUser = { id: string; name: string; username: string; email: string };
 
 const emptyDraft = (): Draft => ({
   method: "GET", url: "{{BASE_URL}}", params: [], headers: [],
@@ -90,6 +90,12 @@ function manualPath(url: string) {
   try { return new URL(absolute).pathname || "/"; } catch { return expanded.startsWith("/") ? expanded.split("?")[0] : "/"; }
 }
 
+function upsertTimestamp(headers: Pair[]) {
+  const index = headers.findIndex(row => row.key.trim().toLowerCase() === "x-timestamp");
+  if (index >= 0) return headers.map((row, item) => item === index ? { ...row, key: row.key || "X-TIMESTAMP", value: "{{TIMESTAMP}}", enabled: true } : row);
+  return [...headers, { key: "X-TIMESTAMP", value: "{{TIMESTAMP}}", enabled: true }];
+}
+
 function payloadDraft(draft: Draft) {
   return {
     ...draft,
@@ -101,16 +107,8 @@ function payloadDraft(draft: Draft) {
 
 function Pretty({ text }: { text: string }) {
   let value: unknown;
-  try { value = JSON.parse(text); } catch { return <pre className="snippet-code">{text || "Tidak ada body."}</pre>; }
-  const node = (item: unknown, depth: number): ReactNode => {
-    if (item === null) return <span className="json-number">null</span>;
-    if (typeof item === "string") return <span className="json-string">{`"${item}"`}</span>;
-    if (typeof item === "number" || typeof item === "boolean") return <span className="json-number">{String(item)}</span>;
-    if (Array.isArray(item)) return <span>[{item.map((entry, index) => <span key={index}>{index ? ", " : ""}{node(entry, depth + 1)}</span>)}]</span>;
-    if (object(item)) return <span>{"{"}{Object.entries(item).map(([key, entry], index) => <span key={key}>{index ? ", " : ""}<span className="json-key">{`"${key}"`}</span>: {node(entry, depth + 1)}</span>)}{"}"}</span>;
-    return null;
-  };
-  return <pre className="snippet-code">{node(value, 0)}</pre>;
+  try { value = JSON.parse(text); } catch { return <pre className="snippet-code workspace-response-body">{text || "Tidak ada body."}</pre>; }
+  return <pre className="snippet-code workspace-response-body">{JSON.stringify(value, null, 2)}</pre>;
 }
 
 export default function ApiWorkspacePanel({ state, api, setError, setNotice }: { state: State; api: Api; setError: (value: string) => void; setNotice: (value: string) => void }) {
@@ -138,15 +136,11 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice }: {
   const [responseTab, setResponseTab] = useState<"Pretty" | "Raw" | "Preview" | "Headers" | "Test Results">("Pretty");
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<{ httpStatus: number | null; durationMs: number; responseBytes: number; statusText: string; headers: unknown; body: string; checks: Check[]; validation: string } | null>(null);
-  const [history, setHistory] = useState<HistoryRow[]>([]);
   const [historyRange, setHistoryRange] = useState(() => rangeForPeriod("today"));
-  const [historyFilters, setHistoryFilters] = useState<{ scope?: "all" | "mine"; status?: string }>({ scope: can(state.user, "history", "view_all") ? "all" : "mine" });
-  const [historyWorkspaceUserId, setHistoryWorkspaceUserId] = useState("");
+  const [historyFilters, setHistoryFilters] = useState<HistoryFilters>({ scope: can(state.user, "history", "view_all") ? "all" : "mine" });
   const [historySearch, setHistorySearch] = useState("");
   const [historyOffset, setHistoryOffset] = useState(0);
   const [historyPageSize, setHistoryPageSize] = useState(20);
-  const [historyTotal, setHistoryTotal] = useState(0);
-  const [historyLoading, setHistoryLoading] = useState(false);
   const [envOpen, setEnvOpen] = useState(false);
   const [specOpen, setSpecOpen] = useState(false);
   const [postmanOpen, setPostmanOpen] = useState(false);
@@ -158,6 +152,7 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice }: {
   const [specName, setSpecName] = useState("");
   const viewAll = can(state.user, "history", "view_all");
   const isAdmin = state.user?.role === "admin";
+  const historyView = useHistory(api, historyRange, "api_workspace", historySearch, historyOffset, historyPageSize, state.runs, historyFilters);
 
   const load = useCallback(async () => {
     const data = await api("workspaceState");
@@ -178,6 +173,7 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice }: {
     setRequestId(row.id); setCollectionId(row.collection_id); setRequestName(row.name); setSavedRequestName(row.name);
     setRequestDescription(row.description ?? ""); setRequestFolder(row.folder_path ?? "");
     const next = draftFrom(row.draft); setDraft(next); setSavedDraft(next); setSelectedOperation(row.spec_operation_id ?? "");
+    if (row.specification_id) void openSpec(row.specification_id, row.spec_operation_id ?? "");
   }
   function newRequest() {
     setRequestId(""); setRequestName("Request baru"); setSavedRequestName("Request baru"); setRequestDescription(""); setRequestFolder("");
@@ -219,16 +215,19 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice }: {
         checks: Array.isArray(response.checks) ? response.checks as Check[] : [], validation: String(response.validation ?? ""),
       });
       setResponseTab("Pretty");
+      historyView.refresh();
     } catch (error) { setError((error as Error).message); }
     finally { setSending(false); }
   }
-  async function openSpec(id: string) {
+  async function openSpec(id: string, operationId = "") {
     setSelectedSpec(id);
-    setSelectedOperation("");
+    setSelectedOperation(operationId);
     if (!id) { setOperations([]); return; }
     try {
       const data = await api("workspaceSpecDetail", { id });
-      setOperations((data.operations as Operation[]) ?? []);
+      const next = (data.operations as Operation[]) ?? [];
+      setOperations(next);
+      setSelectedOperation(operationId && next.some(item => item.id === operationId) ? operationId : "");
     } catch (error) { setError((error as Error).message); }
   }
   async function importSpec() {
@@ -248,22 +247,38 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice }: {
     if (lines[1]?.trim()) responseSchema = JSON.parse(lines[1]);
     return { method: draft.method, path: manualPath(draft.url), summary: specName, requestSchema, responseSchema, expectedHttpStatus: draft.expectedHttpStatus || null, expectedResponseCode: draft.expectedResponseCode || null };
   }
-  const loadHistory = useCallback(async () => {
-    setHistoryLoading(true);
-    try {
-      const from = historyRange.from ? new Date(`${historyRange.from}T00:00:00+07:00`).toISOString() : "";
-      const to = historyRange.to ? new Date(`${historyRange.to}T23:59:59.999+07:00`).toISOString() : "";
-      const data = await api("workspaceHistory", { ...historyFilters, workspaceUserId: historyWorkspaceUserId || undefined, search: historySearch, from, to, offset: historyOffset, limit: historyPageSize });
-      setHistory((data.history as HistoryRow[]) ?? []);
-      setHistoryTotal(Number(data.total ?? 0));
-    } catch (error) { setError((error as Error).message); setHistory([]); setHistoryTotal(0); }
-    finally { setHistoryLoading(false); }
-  }, [api, historyFilters, historyOffset, historyPageSize, historyRange.from, historyRange.to, historySearch, historyWorkspaceUserId, setError]);
-  useEffect(() => {
-    if (centerTab !== "History") return;
-    const timer = window.setTimeout(() => { void loadHistory(); }, 150);
-    return () => window.clearTimeout(timer);
-  }, [centerTab, loadHistory]);
+  function runContext(run: Run) {
+    const request = object(run.request) ? run.request : {};
+    const context = object(request.context) ? request.context : {};
+    const response = object(run.response) ? run.response : {};
+    return { request, context, response };
+  }
+  function openHistory(run: Run) {
+    const { request, context, response } = runContext(run);
+    const body = response.body;
+    setResult({
+      httpStatus: run.http_status,
+      durationMs: Number(run.duration_ms ?? 0),
+      responseBytes: 0,
+      statusText: String(response.error || context.validation || run.status),
+      headers: response.headers ?? {},
+      body: typeof body === "string" ? body : JSON.stringify(body ?? "", null, 2),
+      checks: Array.isArray(request.checks) ? request.checks as Check[] : [],
+      validation: String(context.validation ?? run.status),
+    });
+    setCenterTab("Request");
+    setResponseTab("Test Results");
+  }
+  function replayHistory(run: Run) {
+    const { context } = runContext(run);
+    const saved = requests.find(item => item.id === context.requestId);
+    if (!saved) { setError("Request asal sudah dihapus. History tidak menyimpan credential untuk dikirim ulang."); return; }
+    chooseRequest(saved);
+    const userId = typeof context.workspaceUserId === "string" ? context.workspaceUserId : "";
+    setWorkspaceUserId(userId && workspaceUsers.some(item => item.id === userId) ? userId : "");
+    setCenterTab("Request");
+    setNotice("Request dimuat. Periksa User API Workspace dan environment sebelum Kirim.");
+  }
   async function move(index: number, direction: -1 | 1) {
     const next = collectionRequests.slice();
     const target = index + direction;
@@ -313,7 +328,7 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice }: {
 
   return <div className="workspace-layout">
     <section className="card workspace-panel workspace-sidebar" aria-label="Collection">
-      <div className="section-header"><div><h2>Collection</h2><p>Request tersusun seperti workspace Postman.</p></div><div className="inline-actions"><IconButton action="add" tone="primary" label="Collection baru" onClick={() => { setCollectionId(""); setCollectionName(""); setCollectionDescription(""); setCollectionOpen(true); }} /><IconButton action="download" label="Impor Postman" onClick={() => setPostmanOpen(true)} /></div></div>
+      <div className="section-header"><div><h2>Collection</h2></div><div className="inline-actions"><IconButton action="add" tone="primary" label="Collection baru" onClick={() => { setCollectionId(""); setCollectionName(""); setCollectionDescription(""); setCollectionOpen(true); }} /><IconButton action="download" label="Impor Postman" onClick={() => setPostmanOpen(true)} /></div></div>
       <label className="workspace-search"><UiIcon name="search" /><input aria-label="Cari collection atau request" value={query} onChange={event => setQuery(event.target.value)} placeholder="Cari collection…" /></label>
       <div className="workspace-tree">
         {visibleCollections.map(collection => <div key={collection.id} className="collection-node">
@@ -341,7 +356,7 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice }: {
       </div>
       {centerTab === "Request" && <>
         <div className="workspace-actor">
-          <label className="form-field"><span>User API Workspace *</span><select aria-label="User API Workspace" value={workspaceUserId} onChange={event => setWorkspaceUserId(event.target.value)}><option value="">Pilih pelaksana testing</option>{workspaceUsers.map(item => <option key={item.id} value={item.id}>{item.name} · {item.username}{item.team ? ` · ${item.team}` : ""}</option>)}</select></label>
+          <label className="form-field"><span>User API Workspace *</span><select aria-label="User API Workspace" value={workspaceUserId} onChange={event => setWorkspaceUserId(event.target.value)}><option value="">Pilih pelaksana testing</option>{workspaceUsers.map(item => <option key={item.id} value={item.id}>{item.name} · {item.username}</option>)}</select></label>
           <p className="helper">Identitas ini dicatat pada setiap hit API dan History Testing. Akun AutoSNAP yang mengirim tetap dicatat terpisah untuk audit.</p>
           {!workspaceUsers.length && <p className="field-error" role="alert">Belum ada User API Workspace aktif. Tambahkan melalui Master Data sebelum mengirim request.</p>}
         </div>
@@ -365,7 +380,13 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice }: {
         </div>
         <div className="tabs">{(["Params", "Authorization", "Headers", "Body"] as const).map(tab => <button key={tab} type="button" className={builderTab === tab ? "active" : ""} onClick={() => setBuilderTab(tab)}>{tab}</button>)}</div>
         {builderTab === "Params" && <ApiKeyValueEditor rows={draft.params} onChange={params => setDraft({ ...draft, params })} keyLabel="Parameter" keyPlaceholder="query_parameter" emptyText="Belum ada query parameter." addLabel="Tambah parameter" />}
-        {builderTab === "Headers" && <ApiKeyValueEditor rows={draft.headers} onChange={headers => setDraft({ ...draft, headers })} keyLabel="Header" keyPlaceholder="X-PARTNER-ID" emptyText="Belum ada header tambahan." addLabel="Tambah header" />}
+        {builderTab === "Headers" && <>
+          <ApiKeyValueEditor rows={draft.headers} onChange={headers => setDraft({ ...draft, headers })} keyLabel="Header" keyPlaceholder="X-PARTNER-ID" emptyText="Belum ada header tambahan." addLabel="Tambah header" />
+          <div className="inline-actions">
+            <button type="button" className="secondary-button" onClick={() => setDraft({ ...draft, headers: upsertTimestamp(draft.headers) })}>X-TIMESTAMP otomatis</button>
+          </div>
+          <p className="helper">Nilai header dan parameter diubah langsung di barisnya. {"{{TIMESTAMP}}"} diisi server saat Kirim dengan format yyyy-MM-ddTHH:mm:ss+07:00. X-TIMESTAMP yang formatnya salah ikut diganti ke waktu tersebut.</p>
+        </>}
         {builderTab === "Authorization" && <div className="workspace-auth">
           <label className="form-field"><span>Jenis</span><select aria-label="Jenis otorisasi" value={draft.auth.type} onChange={event => setDraft({ ...draft, auth: { ...draft.auth, type: event.target.value as Draft["auth"]["type"] } })}><option value="none">No Auth</option><option value="basic">Basic Auth</option><option value="bearer">Bearer Token</option><option value="apikey">API Key</option><option value="custom">Custom header</option></select></label>
           {draft.auth.type === "basic" && <div className="form-grid"><label className="form-field"><span>Username</span><input value={draft.auth.username} onChange={event => setDraft({ ...draft, auth: { ...draft.auth, username: event.target.value } })} /></label><label className="form-field"><span>Password</span><input type="password" autoComplete="off" value={draft.auth.password} onChange={event => setDraft({ ...draft, auth: { ...draft.auth, password: event.target.value } })} placeholder="Manual atau {{CLIENT_SECRET}}" /></label></div>}
@@ -399,30 +420,31 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice }: {
           <p className="helper">{result.statusText}</p>
           <div className="tabs">{(["Pretty", "Raw", "Preview", "Headers", "Test Results"] as const).map(tab => <button key={tab} type="button" className={responseTab === tab ? "active" : ""} onClick={() => setResponseTab(tab)}>{tab}</button>)}</div>
           {responseTab === "Pretty" && <Pretty text={result.body} />}
-          {responseTab === "Raw" && <pre className="snippet-code">{result.body || "Tidak ada body."}</pre>}
+          {responseTab === "Raw" && <pre className="snippet-code workspace-response-body">{result.body || "Tidak ada body."}</pre>}
           {responseTab === "Preview" && <p className="helper">Preview HTML asing tidak dijalankan. Gunakan Pretty untuk JSON atau Raw untuk teks.</p>}
-          {responseTab === "Headers" && <pre className="snippet-code">{JSON.stringify(result.headers, null, 2)}</pre>}
+          {responseTab === "Headers" && <pre className="snippet-code workspace-response-body">{JSON.stringify(result.headers, null, 2)}</pre>}
           {responseTab === "Test Results" && result.checks.map(check => <div key={check.name} className={`workspace-check ${check.status}`}><strong>{check.status}</strong><span>{check.name}: {check.detail}</span></div>)}
         </>}
         {!result && !sending && <p className="helper">Response aktual muncul setelah Kirim. Tidak ada data contoh.</p>}
       </>}
       {centerTab === "History" && <div>
-        <div className="section-header"><div><h3>History Testing</h3><p>{historyTotal} hasil pada periode terpilih.</p></div><HistoryToolbar query={historySearch} onQuery={value => { setHistorySearch(value); setHistoryOffset(0); }} placeholder="Cari API, endpoint, environment, atau pelaksana..." /></div>
-        <HistoryFilter value={historyRange} onChange={range => { setHistoryRange(range); setHistoryOffset(0); }} filters={historyFilters} onFiltersChange={filters => { setHistoryFilters({ scope: filters.scope, status: filters.status }); setHistoryOffset(0); }} isAdmin={viewAll} pageSize={historyPageSize} pageSizeBusy={historyLoading} onPageSizeChange={size => { setHistoryPageSize(size); setHistoryOffset(0); }} statusOptions={[{ value: "passed", label: "PASSED" }, { value: "failed", label: "FAILED" }, { value: "warning", label: "WARNING" }]}>
-          <label className="hf-mode"><span>User API Workspace</span><select aria-label="Filter User API Workspace" value={historyWorkspaceUserId} onChange={event => { setHistoryWorkspaceUserId(event.target.value); setHistoryOffset(0); }}><option value="">Semua user</option>{workspaceUsers.map(item => <option key={item.id} value={item.id}>{item.name} · {item.username}</option>)}</select></label>
+        <div className="section-header"><div><h3>History Testing</h3><p>{historyView.total} hasil API Workspace pada periode terpilih. Data yang sama muncul di Dashboard.</p></div><HistoryToolbar query={historySearch} onQuery={value => { setHistorySearch(value); setHistoryOffset(0); }} placeholder="Cari API, endpoint, environment, atau pelaksana..." /></div>
+        <HistoryFilter value={historyRange} onChange={range => { setHistoryRange(range); setHistoryOffset(0); }} filters={historyFilters} onFiltersChange={filters => { setHistoryFilters(filters); setHistoryOffset(0); }} isAdmin={viewAll} pageSize={historyPageSize} pageSizeBusy={historyView.loading} onPageSizeChange={size => { setHistoryPageSize(size); setHistoryOffset(0); }} statusOptions={[{ value: "PASSED", label: "PASSED" }, { value: "FAILED", label: "FAILED" }, { value: "COMPLETED", label: "COMPLETED" }, { value: "AUTOMATION_ERROR", label: "AUTOMATION_ERROR" }]}>
+          <label className="hf-mode"><span>User API Workspace</span><select aria-label="Filter User API Workspace" value={historyFilters.workspaceUserId ?? ""} onChange={event => { setHistoryFilters(current => ({ ...current, workspaceUserId: event.target.value || undefined })); setHistoryOffset(0); }}><option value="">Semua user</option>{workspaceUsers.map(item => <option key={item.id} value={item.id}>{item.name} · {item.username}</option>)}</select></label>
         </HistoryFilter>
-        <div className="inline-actions"><IconButton action="refresh" disabled={historyLoading} onClick={() => void loadHistory()} label={historyLoading ? "Memuat" : "Refresh history"} /><button type="button" className="secondary-button" disabled={!history.length} onClick={() => { const file = new Blob([JSON.stringify(history, null, 2)], { type: "application/json" }); const url = URL.createObjectURL(file); const link = document.createElement("a"); link.href = url; link.download = "api-workspace-history.json"; link.click(); URL.revokeObjectURL(url); }}>Unduh JSON</button></div>
-        <div className="table-wrap" aria-busy={historyLoading}><table><thead><tr><th>Waktu</th><th>Pelaksana</th><th>API</th><th>HTTP</th><th>Validasi</th><th>Aksi</th></tr></thead><tbody>
-          {history.map(row => <tr key={row.id}><td>{new Date(row.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}</td><td><strong>{row.workspace_user_name || "User dihapus"}</strong><span className="cell-caption">{row.workspace_user_identifier || "—"}</span>{viewAll && <span className="cell-caption">Akun AutoSNAP: {row.operator_name || row.operator_username || "—"}</span>}</td><td>{row.method} {row.api_name}<span className="cell-caption">{row.endpoint}</span></td><td>{row.http_status ?? "—"}<span className="cell-caption">{row.duration_ms ?? 0} ms</span></td><td><span className={`status-badge ${row.validation_status}`}>{row.validation_status.toUpperCase()}</span></td><td><div className="inline-actions"><IconButton action="detail" onClick={() => void api("workspaceHistoryDetail", { id: row.id }).then(data => { const item = object(data.history) ? data.history : {}; setResult({ httpStatus: typeof item.http_status === "number" ? item.http_status : null, durationMs: Number(item.duration_ms ?? 0), responseBytes: Number(item.response_bytes ?? 0), statusText: String(item.error_message || item.validation_status || ""), headers: object(item.response_redacted) ? item.response_redacted.headers : {}, body: JSON.stringify(object(item.response_redacted) ? item.response_redacted.body : "", null, 2), checks: Array.isArray(data.checks) ? data.checks as Check[] : [], validation: String(item.validation_status ?? "") }); setCenterTab("Request"); setResponseTab("Test Results"); }).catch(error => setError((error as Error).message))} /><button type="button" className="secondary-button" onClick={() => { const request = requests.find(item => item.id === row.request_id); if (!request) { setError("Request asal sudah dihapus. History tidak menyimpan credential untuk dikirim ulang."); return; } chooseRequest(request); setWorkspaceUserId(row.workspace_user_id && workspaceUsers.some(item => item.id === row.workspace_user_id) ? row.workspace_user_id : ""); setCenterTab("Request"); setNotice("Request dimuat. Periksa User API Workspace dan environment sebelum Kirim."); }}>Ulangi</button></div></td></tr>)}
-        </tbody></table>{!history.length && <p className="empty-note">{historyLoading ? "Memuat history…" : "Belum ada history yang cocok."}</p>}</div>
-        <HistoryPager offset={historyOffset} pageSize={historyPageSize} total={historyTotal} loading={historyLoading} onOffset={setHistoryOffset} />
+        {historyView.error && <p role="alert" className="field-error">{historyView.error}</p>}
+        <div className="inline-actions"><IconButton action="refresh" disabled={historyView.loading} onClick={() => historyView.refresh()} label={historyView.loading ? "Memuat" : "Refresh history"} /><button type="button" className="secondary-button" disabled={!historyView.runs.length} onClick={() => { const file = new Blob([JSON.stringify(historyView.runs, null, 2)], { type: "application/json" }); const url = URL.createObjectURL(file); const link = document.createElement("a"); link.href = url; link.download = "api-workspace-history.json"; link.click(); URL.revokeObjectURL(url); }}>Unduh JSON</button></div>
+        <div className="table-wrap" aria-busy={historyView.loading}><table><thead><tr><th>Waktu</th><th>Pelaksana</th><th>API</th><th>HTTP</th><th>Validasi</th><th>Aksi</th></tr></thead><tbody>
+          {historyView.runs.map(run => { const { context } = runContext(run); const actor = operatorLabel(run); return <tr key={run.id}><td>{new Date(run.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}</td><td><strong>{String(context.workspaceUser || "User dihapus")}</strong>{viewAll && <span className="cell-caption">Akun AutoSNAP: {actor.text}</span>}</td><td>{String(context.method || "")} {String(context.service || "—")}<span className="cell-caption">{String(context.endpoint || run.notes || "—")}</span></td><td>{run.http_status ?? "—"}<span className="cell-caption">{run.duration_ms ?? 0} ms</span></td><td><span className={`status-badge ${run.status.toLowerCase()}`}>{run.status}</span></td><td><div className="inline-actions"><IconButton action="detail" onClick={() => openHistory(run)} /><button type="button" className="secondary-button" onClick={() => replayHistory(run)}>Ulangi</button></div></td></tr>; })}
+        </tbody></table>{!historyView.runs.length && <p className="empty-note">{historyView.loading ? "Memuat history…" : "Belum ada history yang cocok."}</p>}</div>
+        <HistoryPager offset={historyOffset} pageSize={historyPageSize} total={historyView.total} loading={historyView.loading} onOffset={setHistoryOffset} />
       </div>}
     </section>
 
     <section className="card workspace-panel" aria-label="Dokumentasi API">
-      <div className="section-header"><div><h2>Dokumentasi</h2><p>Hubungkan request dengan kontrak OpenAPI untuk validasi otomatis.</p></div><IconButton action="add" tone="primary" label="Impor spesifikasi" onClick={() => setSpecOpen(true)} /></div>
+      <div className="section-header"><div><h2>Dokumentasi</h2><p>Kontrak yang dipilih dipakai untuk mengisi request dan memeriksa body serta response.</p></div><IconButton action="add" tone="primary" label="Impor spesifikasi" onClick={() => setSpecOpen(true)} /></div>
       <label className="form-field"><span>Spesifikasi</span><select aria-label="Spesifikasi" value={selectedSpec} onChange={event => void openSpec(event.target.value)}><option value="">Pilih spesifikasi</option>{specs.map(item => <option key={item.id} value={item.id}>{item.name} · {item.version} · {item.format}</option>)}</select></label>
-      <label className="form-field"><span>Endpoint</span><select aria-label="Endpoint spesifikasi" value={selectedOperation} onChange={event => setSelectedOperation(event.target.value)}><option value="">Tidak ditautkan</option>{operations.map(item => <option key={item.id} value={item.id}>{item.method} {item.path}</option>)}</select></label>
+      <label className="form-field"><span>Endpoint</span><select aria-label="Endpoint spesifikasi" value={selectedOperation} onChange={event => setSelectedOperation(event.target.value)} disabled={!operations.length}><option value="">{operations.length ? "Tidak ditautkan" : "Belum ada endpoint"}</option>{operations.map(item => <option key={item.id} value={item.id}>{item.method} {item.path}</option>)}</select></label>
       {detail ? <div className="detail-summary"><dl>
         <dt>Deskripsi</dt><dd>{String(detail.description || detail.summary || "—")}</dd>
         <dt>Method</dt><dd>{String(detail.method)}</dd>
@@ -431,7 +453,7 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice }: {
         <dt>Parameter</dt><dd>{Array.isArray(detail.parameters) && detail.parameters.length ? <div className="doc-parameters">{detail.parameters.map((item, index) => object(item) ? <div key={`${String(item.name)}-${index}`}><code>{String(item.name)}</code><span>{String(item.in)} · {item.required ? "wajib" : "opsional"}</span></div> : null)}</div> : "Tidak ada."}</dd>
         <dt>Request schema</dt><dd><pre className="snippet-code">{JSON.stringify(detail.requestSchema ?? null, null, 2)}</pre></dd>
         <dt>Response schema</dt><dd><pre className="snippet-code">{JSON.stringify(detail.responseSchema ?? null, null, 2)}</pre></dd>
-      </dl></div> : <p className="helper">Pilih endpoint untuk melihat schema, field, dan status yang diharapkan.</p>}
+      </dl><p className="helper">Endpoint yang dipilih di daftar ini yang diperiksa saat Kirim, termasuk sebelum request disimpan.</p></div> : <p className="helper">{specs.find(item => item.id === selectedSpec)?.format === "pdf" ? "PDF ini tidak berisi endpoint. Buka file untuk membaca dokumentasinya." : "Pilih endpoint untuk melihat schema, field, dan status yang diharapkan."}</p>}
       {operation && <button type="button" className="primary-button" onClick={applyOperation}>Terapkan ke request</button>}
       {specs.find(item => item.id === selectedSpec)?.format === "pdf" && <button type="button" className="secondary-button" onClick={() => void api("workspaceSpecPdf", { id: selectedSpec }).then(data => { const bytes = Uint8Array.from(atob(String(data.dataBase64 ?? "")), char => char.charCodeAt(0)); const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })); window.open(url, "_blank", "noopener"); }).catch(error => setError((error as Error).message))}>Buka PDF</button>}
       {selectedSpec && <button type="button" className="secondary-button danger-action" onClick={() => { if (!window.confirm("Hapus spesifikasi ini? Request yang tertaut tidak ikut terhapus.")) return; void api("workspaceDeleteSpec", { id: selectedSpec }).then(async () => { setSelectedSpec(""); setSelectedOperation(""); setOperations([]); await load(); setNotice("Spesifikasi dihapus."); }).catch(error => setError((error as Error).message)); }}>Hapus spesifikasi</button>}

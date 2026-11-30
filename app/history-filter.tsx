@@ -85,6 +85,7 @@ export default function HistoryFilter({
             <option value="all">Semua</option>
             <option value="dev_site">Dev Site Client</option>
             <option value="simulator">Client Simulator</option>
+            <option value="api_workspace">API Workspace</option>
           </select>
         </label>
       )}

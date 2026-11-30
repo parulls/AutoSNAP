@@ -13,6 +13,7 @@ const { parsePostman } = require(join(root, "backend", "dist", "postman-import.j
 const { ApiWorkspace } = require(join(root, "backend", "dist", "api-workspace.js"));
 const { DatabaseService } = require(join(root, "backend", "dist", "database.service.js"));
 const { can } = require(join(root, "backend", "dist", "privileges.js"));
+const { readHistory } = require(join(root, "backend", "dist", "history.js"));
 
 const openapi = JSON.stringify({
   openapi: "3.0.3",
@@ -53,14 +54,26 @@ test("HTTP 200 with a non-success responseCode fails the business check", () => 
     requiredHeaders: [], maxDurationMs: 1000, transportError: null,
   });
   assert.equal(core.validationOutcome(schema), "passed");
+  const requestSchema = core.validateApiResponse({
+    httpStatus: 200, headers: {}, bodyText: "{}", durationMs: 1,
+    expectedHttpStatus: null, expectedResponseCode: null, responseSchema: null,
+    requestSchema: { type: "object", required: ["accountNo"], properties: { accountNo: { type: "string" } } },
+    requestBodyText: "{}", requiredHeaders: [], maxDurationMs: null, transportError: null,
+  });
+  assert.equal(requestSchema.find(item => item.name === "Request schema").status, "failed");
 });
 
-test("host checks block metadata, unknown hosts, and userinfo, and allow loopback", () => {
-  assert.match(core.workspaceUrlIssue("https://169.254.169.254/latest"), /metadata/);
-  assert.match(core.workspaceUrlIssue("http://169.254.169.254/latest"), /HTTPS|metadata/);
-  assert.match(core.workspaceUrlIssue("https://evil.example/v1"), /diizinkan/);
-  assert.match(core.workspaceUrlIssue("http://user:pass@127.0.0.1/secret"), /password/);
-  assert.equal(core.workspaceUrlIssue("http://127.0.0.1:9/balance"), null);
+test("host checks block metadata, private networks, and userinfo, and allow public HTTPS when no allowlist is set", () => {
+  assert.match(core.workspaceUrlIssue("https://169.254.169.254/latest", []), /metadata/);
+  assert.match(core.workspaceUrlIssue("http://169.254.169.254/latest", []), /HTTPS|metadata/);
+  assert.equal(core.workspaceUrlIssue("https://evil.example/v1", []), null);
+  assert.match(core.workspaceUrlIssue("https://evil.example/v1", ["sandbox.example"]), /diizinkan/);
+  assert.equal(core.workspaceUrlIssue("https://sandbox.example/v1", ["https://sandbox.example/api"]), null);
+  assert.equal(core.workspaceUrlIssue("https://api.sandbox.example/v1", ["*.sandbox.example"]), null);
+  assert.match(core.workspaceUrlIssue("https://10.1.2.3/v1", []), /privat/);
+  assert.match(core.workspaceUrlIssue("http://evil.example/v1", []), /HTTPS|localhost/);
+  assert.match(core.workspaceUrlIssue("http://user:pass@127.0.0.1/secret", []), /password/);
+  assert.equal(core.workspaceUrlIssue("http://127.0.0.1:9/balance", []), null);
   assert.match(core.workspaceAddressIssue("10.1.2.3"), /privat/);
   assert.match(core.workspaceAddressIssue("169.254.1.1"), /metadata/);
 });
@@ -68,7 +81,12 @@ test("host checks block metadata, unknown hosts, and userinfo, and allow loopbac
 test("variables substitute and manual bearer tokens are accepted", () => {
   const vars = new Map([["BASE_URL", "http://127.0.0.1:9"]]);
   assert.equal(core.applyVariables("{{BASE_URL}}/balance", vars), "http://127.0.0.1:9/balance");
+  assert.match(core.applyVariables("{{TIMESTAMP}}", vars), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+07:00$/);
   assert.throws(() => core.applyVariables("{{MISSING}}", vars), error => String(error.error).includes("MISSING"));
+  const stamped = core.buildRequestHeaders(core.normalizeDraft({ method: "POST", url: "http://127.0.0.1/a", headers: [{ key: "X-TIMESTAMP", value: "salah", enabled: true }] }), vars);
+  assert.match(stamped.get("x-timestamp"), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+07:00$/);
+  const kept = core.buildRequestHeaders(core.normalizeDraft({ method: "POST", url: "http://127.0.0.1/a", headers: [{ key: "X-TIMESTAMP", value: "2026-11-30T11:54:00+07:00", enabled: true }] }), vars);
+  assert.equal(kept.get("x-timestamp"), "2026-11-30T11:54:00+07:00");
   const manual = core.normalizeDraft({ method: "GET", url: "http://127.0.0.1/a", auth: { type: "bearer", token: "raw-token" } });
   assert.equal(manual.auth.type, "bearer");
   assert.equal(manual.auth.token, "raw-token");
@@ -148,7 +166,10 @@ test("collections stay with their owner, secrets stay hidden, and send stores th
     const owner = { id: "owner-a", role: "petugas", privileges: ["api_workspace"] };
     const other = { id: "owner-b", role: "petugas", privileges: ["api_workspace"] };
     const http = async (url, init) => {
-      assert.equal(String(url), "http://127.0.0.1:9/balance?q=1");
+      const target = String(url);
+      if (target.endsWith("/slow")) { const error = new Error("timed out"); error.name = "TimeoutError"; throw error; }
+      if (target.endsWith("/invalid")) return new Response(JSON.stringify({ responseCode: "4000000" }), { status: 200, headers: { "content-type": "application/json" } });
+      assert.equal(target, "http://127.0.0.1:9/balance?q=1");
       assert.equal(init.headers.get("authorization"), "Bearer live-token");
       return new Response(JSON.stringify({ responseCode: "2000000", accessToken: "live-token" }), { status: 200, headers: { "content-type": "application/json", authorization: "Bearer live-token" } });
     };
@@ -182,6 +203,34 @@ test("collections stay with their owner, secrets stay hidden, and send stores th
     assert.equal(history.total, 1);
     const detail = await workspace.run("workspaceHistoryDetail", { id: sent.historyId }, owner);
     assert.doesNotMatch(JSON.stringify(detail), /live-token/);
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
+    const viewer = { id: "owner-a", role: "petugas", privileges: ["api_workspace"] };
+    const shared = await readHistory(db, viewer, { from: today, to: today, mode: "api_workspace" });
+    assert.equal(shared.runs.length, 1);
+    assert.equal(shared.runs[0].id, sent.historyId);
+    assert.equal(shared.runs[0].mode, "api_workspace");
+    assert.equal(shared.runs[0].status, "PASSED");
+    assert.equal(shared.runs[0].http_status, 200);
+    assert.equal(shared.summary.workspace, 1);
+    assert.equal(shared.summary.dev, 0);
+    assert.doesNotMatch(JSON.stringify(shared.runs[0].request_json), /live-token/);
+    assert.doesNotMatch(JSON.stringify(shared.runs[0].response_json), /live-token/);
+    const devOnly = await readHistory(db, viewer, { from: today, to: today, mode: "dev_site" });
+    assert.equal(devOnly.runs.length, 0);
+    const hiddenRun = await readHistory(db, { id: "owner-b", role: "petugas", privileges: ["api_workspace"] }, { from: today, to: today, mode: "api_workspace" });
+    assert.equal(hiddenRun.runs.length, 0);
+    const timedOut = await workspace.run("workspaceSend", { workspaceUserId: "workspace-user-a", name: "Lambat", draft: { method: "GET", url: "http://127.0.0.1:9/slow", auth: { type: "bearer", token: "live-token" } } }, owner);
+    assert.equal(timedOut.ok, false);
+    assert.equal(timedOut.validation, "failed");
+    assert.match(timedOut.statusText, /Batas waktu/);
+    const invalid = await workspace.run("workspaceSend", { workspaceUserId: "workspace-user-a", name: "Kode bisnis", draft: { method: "GET", url: "http://127.0.0.1:9/invalid", expectedResponseCode: "2000000" } }, owner);
+    assert.equal(invalid.httpStatus, 200);
+    assert.equal(invalid.validation, "failed");
+    const after = await readHistory(db, viewer, { from: today, to: today, mode: "api_workspace" });
+    assert.equal(after.runs.length, 3);
+    assert.equal(after.runs.find(run => run.notes.startsWith("GET Lambat")).status, "AUTOMATION_ERROR");
+    assert.equal(after.runs.find(run => run.notes.startsWith("GET Kode bisnis")).status, "FAILED");
+    assert.doesNotMatch(JSON.stringify(after.runs), /live-token/);
     await db.query("DELETE FROM autosnap_records WHERE id=$1", ["workspace-user-a"]);
     const retained = await workspace.run("workspaceHistoryDetail", { id: sent.historyId }, owner);
     assert.equal(retained.history.workspace_user_id, null);

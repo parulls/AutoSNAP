@@ -13,6 +13,7 @@ import { HistoryPager } from "./testing-shared";
 type Target =
   | "Dev Site Client"
   | "Client Simulator"
+  | "API Workspace"
   | "Master Data"
   | "User Management";
 
@@ -56,7 +57,7 @@ export default function Dashboard({
   const history = useHistory(api, range, mode, "", offset, 15, state.runs, filters);
 
   const recent = history.runs;
-  const { dev, simulator, passed, failed, errors, completed = 0, cancelled = 0, running = 0 } = history.summary;
+  const { dev, simulator, workspace = 0, passed, failed, errors, completed = 0, cancelled = 0, running = 0 } = history.summary;
 
   async function refreshDashboard() {
     if (refreshing) return;
@@ -83,6 +84,7 @@ export default function Dashboard({
   const cards: MetricCard[] = [
     { label: "Dev Site diuji", value: dev, target: "Dev Site Client" },
     { label: "Simulator diuji", value: simulator, target: "Client Simulator" },
+    ...(can(state.user, "api_workspace") ? [{ label: "API Workspace", value: workspace, target: "API Workspace" as const }] : []),
     { label: "PASSED", value: passed, status: "passed", filterStatus: "PASSED" },
     { label: "FAILED", value: failed, status: "failed", filterStatus: "FAILED" },
     { label: "COMPLETED", value: completed, status: "completed", filterStatus: "COMPLETED" },
@@ -237,7 +239,7 @@ export default function Dashboard({
                 const request = run.request && typeof run.request === "object" && !Array.isArray(run.request) ? run.request as Record<string, unknown> : {};
                 const named = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) && "name" in value ? String((value as { name?: unknown }).name ?? "") : "";
                 const actor = operatorLabel(run);
-                const kindLabel = clientSimulatorHistoryLabel({ scenarioName: request.scenarioName, testType: request.testType ?? context.testType });
+                const kindLabel = run.mode === "api_workspace" ? "API Workspace" : run.mode === "client_sim" ? clientSimulatorHistoryLabel({ scenarioName: request.scenarioName, testType: request.testType ?? context.testType }) : run.mode === "mock" ? "Mock" : "Dev Site";
                 return (
                   <tr key={run.id}>
                     <td>

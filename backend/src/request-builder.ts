@@ -1,5 +1,6 @@
 import {MetadataError,object,type EndpointConfig,type Parameter} from "./endpoint-config";
 import {randomInt} from "node:crypto";
+import {jsonDocumentError} from "./json-limit";
 
 export const managedHeaders=new Set(["content-type","authorization","authorization-customer","x-timestamp","x-signature","x-partner-id","x-external-id","channel-id","x-device-id"]);
 
@@ -9,6 +10,8 @@ export type PreparedBody={body:Record<string,unknown>;bodyText?:string};
  * Invalid / non-object JSON is still allowed so ASPI can return 400xx01 Invalid Field Format. */
 export function prepareBody(raw:unknown,method:string,config:EndpointConfig|null,deviceId:string,readSecret:(field:string)=>string):PreparedBody{
   const text=String(raw??""),noBody=["GET","HEAD"].includes(method)||config?.requestBodyMode==="none";
+  const tooLarge=jsonDocumentError(text,"JSON");
+  if(tooLarge)throw new MetadataError(tooLarge);
   if(!text.trim()&&!noBody&&config?.requestBodyMode!=="optional")throw new MetadataError("Template request belum tersedia. Isi Request Body sesuai dokumentasi sebelum testing.");
   let parsed:unknown;
   try{parsed=JSON.parse(text.trim()?text:"{}");}

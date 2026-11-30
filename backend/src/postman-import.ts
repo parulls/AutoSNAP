@@ -1,4 +1,5 @@
 import { workspaceError, type KeyValue, type WorkspaceAuth, type WorkspaceDraft, type WorkspaceMethod } from "./api-workspace-core";
+import { jsonDocumentError } from "./json-limit";
 
 type JsonObject = Record<string, unknown>;
 
@@ -106,7 +107,10 @@ function parseBody(raw: unknown, headers: KeyValue[], warnings: string[], contex
   if (mode === "raw") {
     const language = object(raw.options) && object(raw.options.raw) ? text(raw.options.raw.language, 30).toLowerCase() : "";
     const contentType = headers.find(item => item.key.toLowerCase() === "content-type")?.value.toLowerCase() ?? "";
-    return { bodyMode: language === "json" || contentType.includes("json") ? "json" as const : "raw" as const, body: String(raw.raw ?? "").slice(0, 100000) };
+    const body = String(raw.raw ?? "");
+    const tooLarge = jsonDocumentError(body, "Body JSON");
+    if (tooLarge) throw workspaceError(tooLarge, 413);
+    return { bodyMode: language === "json" || contentType.includes("json") ? "json" as const : "raw" as const, body };
   }
   if (mode === "urlencoded") return { bodyMode: "urlencoded" as const, body: JSON.stringify(keyValues(raw.urlencoded, 100)) };
   if (mode === "formdata") {
@@ -168,7 +172,8 @@ function parseRequest(item: JsonObject, folders: string[], inheritedAuth: Worksp
 }
 
 export function parsePostman(source: string): ImportedPostmanDocument {
-  if (Buffer.byteLength(source, "utf8") > 210000) throw workspaceError("File Postman maksimal 210 KB.");
+  const tooLarge = jsonDocumentError(source, "File Postman");
+  if (tooLarge) throw workspaceError(tooLarge, 413);
   let document: unknown;
   try { document = JSON.parse(source); }
   catch { throw workspaceError("File Postman bukan JSON yang valid."); }

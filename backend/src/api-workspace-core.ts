@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import Ajv from "ajv";
 import { parse as parseYaml } from "yaml";
 import { redact } from "./security";
+import { JSON_DOCUMENT_BYTES, jsonDocumentError } from "./json-limit";
 
 export const workspaceMethods = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type WorkspaceMethod = typeof workspaceMethods[number];
@@ -74,7 +75,7 @@ function signatureOf(raw: unknown): WorkspaceSignature {
     algorithm: allowed.includes(algorithm) ? algorithm as WorkspaceSignature["algorithm"] : "none",
     header: text(source.header ?? "X-SIGNATURE", 80).trim() || "X-SIGNATURE",
     secret: text(source.secret, 4000).trim(),
-    payload: text(source.payload, 8000),
+    payload: documentText(source.payload, "String tanda tangan"),
   };
 }
 
@@ -111,16 +112,25 @@ export function normalizeDraft(raw: unknown): WorkspaceDraft {
     auth,
     signature: signatureOf(raw.signature),
     bodyMode: bodyMode as WorkspaceDraft["bodyMode"],
-    body: text(raw.body, 100000),
+    body: documentText(raw.body, "Body JSON"),
     expectedHttpStatus: expectedHttp,
     expectedResponseCode: expectedCode || null,
     maxDurationMs: maxDuration,
   };
 }
 
+const SNAP_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+07:00$/;
+const AUTOMATIC_TIMESTAMPS = new Set(["TIMESTAMP", "X_TIMESTAMP"]);
+
+/** SNAP header clock: yyyy-MM-ddTHH:mm:ss+07:00, without milliseconds. */
+export function jakartaTimestamp() {
+  return new Date(Date.now() + 7 * 3600000).toISOString().replace(/\.\d{3}Z$/, "+07:00");
+}
+
 export function applyVariables(value: string, variables: Map<string, string>) {
   const missing: string[] = [];
   const applied = value.replace(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g, (_match, name: string) => {
+    if (AUTOMATIC_TIMESTAMPS.has(name)) return jakartaTimestamp();
     if (!variables.has(name)) { missing.push(name); return ""; }
     return variables.get(name) ?? "";
   });
@@ -128,8 +138,26 @@ export function applyVariables(value: string, variables: Map<string, string>) {
   return applied;
 }
 
+function hostEntry(value: string) {
+  const raw = value.trim().toLowerCase().replace(/\.$/, "");
+  if (!raw) return "";
+  if (raw.startsWith("*.")) {
+    const suffix = raw.slice(2).split("/")[0].replace(/:\d+$/, "");
+    return suffix && !suffix.includes("*") && !suffix.includes("/") ? `*.${suffix}` : "";
+  }
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//.test(raw) ? raw : `https://${raw}`;
+  try { return new URL(candidate).hostname; } catch { return ""; }
+}
+
+/** Empty means public HTTPS is allowed. A configured list restricts destinations. Private networks stay blocked either way. */
 export function allowedWorkspaceHosts() {
-  return (process.env.AUTOSNAP_WORKSPACE_ALLOWED_HOSTS ?? "").split(",").map(item => item.trim().toLowerCase()).filter(Boolean);
+  const raw = [process.env.AUTOSNAP_WORKSPACE_ALLOWED_HOSTS, process.env.AUTOSNAP_ALLOWED_HOSTS].filter(Boolean).join(",");
+  return [...new Set(raw.split(",").map(hostEntry).filter(Boolean))];
+}
+
+function hostListed(host: string, allowed: string[]) {
+  if (!allowed.length) return true;
+  return allowed.some(entry => entry.startsWith("*.") ? host.endsWith(entry.slice(1)) && host.length > entry.length - 1 : host === entry);
 }
 
 export function privateAddress(address: string) {
@@ -150,6 +178,7 @@ export function metadataAddress(address: string) {
 
 /** Host and scheme checks before DNS. Returns an error message, or null when the URL may be resolved. */
 export function workspaceUrlIssue(raw: string, allowedHosts = allowedWorkspaceHosts()) {
+  const allowed = allowedHosts.map(hostEntry).filter(Boolean);
   let url: URL;
   try { url = new URL(raw); } catch { return "URL tidak valid."; }
   if (url.username || url.password) return "URL tidak boleh berisi username atau password.";
@@ -158,7 +187,7 @@ export function workspaceUrlIssue(raw: string, allowedHosts = allowedWorkspaceHo
   if (url.protocol === "http:" && !loopback) return "HTTP hanya diizinkan ke localhost. Gunakan HTTPS.";
   if (url.protocol !== "http:" && url.protocol !== "https:") return "Protokol URL tidak diizinkan.";
   if (metadataAddress(host)) return "Alamat metadata cloud ditolak.";
-  if (!loopback && !allowedHosts.includes(host)) return "Host tidak ada di daftar yang diizinkan (AUTOSNAP_WORKSPACE_ALLOWED_HOSTS).";
+  if (!loopback && !hostListed(host, allowed)) return `Host ${host} tidak ada di daftar host yang diizinkan.`;
   if (!loopback && privateAddress(host) && process.env.AUTOSNAP_WORKSPACE_ALLOW_PRIVATE !== "true") return "Alamat jaringan privat ditolak.";
   return null;
 }
@@ -196,6 +225,8 @@ export function buildRequestHeaders(draft: WorkspaceDraft, variables: Map<string
   for (const header of draft.auth.headers ?? []) if (header.enabled && draft.auth.type === "custom") headers.set(header.key, applyVariables(header.value, variables));
   if (draft.bodyMode === "json" && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   if (draft.bodyMode === "urlencoded" && !headers.has("Content-Type")) headers.set("Content-Type", "application/x-www-form-urlencoded");
+  const timestamp = headers.get("X-TIMESTAMP");
+  if (timestamp !== null && !SNAP_TIMESTAMP.test(timestamp)) headers.set("X-TIMESTAMP", jakartaTimestamp());
   return headers;
 }
 
@@ -214,9 +245,18 @@ export function applySignature(headers: Headers, draft: WorkspaceDraft, variable
   headers.set(name, createHmac(algorithm, secret).update(source).digest("base64"));
 }
 
+function documentText(value: unknown, label: string) {
+  const textValue = String(value ?? "");
+  const tooLarge = jsonDocumentError(textValue, label);
+  if (tooLarge) throw workspaceError(tooLarge, 413);
+  return textValue;
+}
+
 export function buildRequestBody(draft: WorkspaceDraft, variables: Map<string, string>): string | undefined {
   if (draft.method === "GET" || draft.method === "DELETE" || draft.bodyMode === "none") return undefined;
   const body = applyVariables(draft.body, variables);
+  const tooLarge = jsonDocumentError(body, "Body JSON");
+  if (tooLarge) throw workspaceError(tooLarge, 413);
   if (draft.bodyMode === "json" || draft.bodyMode === "raw") return body;
   let rows: KeyValue[] = [];
   try {
@@ -303,7 +343,7 @@ function operationFromPath(root: unknown, path: string, method: string, operatio
 }
 
 export function parseOpenApi(source: string, format: "json" | "yaml") {
-  if (source.length > 180000) throw workspaceError("Dokumen OpenAPI maksimal 180 KB.");
+  if (Buffer.byteLength(source, "utf8") > JSON_DOCUMENT_BYTES) throw workspaceError("Dokumen OpenAPI maksimal 1 MB.", 413);
   let document: unknown;
   try { document = format === "json" ? JSON.parse(source) : parseYaml(source); }
   catch { throw workspaceError(format === "json" ? "OpenAPI JSON tidak valid." : "OpenAPI YAML tidak valid."); }
@@ -358,6 +398,8 @@ export function validateApiResponse(input: {
   expectedHttpStatus: number | null;
   expectedResponseCode: string | null;
   responseSchema: unknown;
+  requestSchema?: unknown;
+  requestBodyText?: string | null;
   requiredHeaders: string[];
   maxDurationMs: number | null;
   transportError: string | null;
@@ -383,6 +425,24 @@ export function validateApiResponse(input: {
     const success = actualCode.startsWith("2");
     checks.push({ name: "Response code bisnis", status: success ? "warning" : "failed", detail: success ? `Body berisi responseCode ${actualCode}, tetapi spesifikasi tidak menetapkan kode yang diharapkan.` : `HTTP ${input.httpStatus ?? "—"} tidak berarti transaksi berhasil. responseCode ${actualCode} bukan kode sukses.` });
   } else checks.push({ name: "Response code bisnis", status: "not_executed", detail: "Body tidak berisi responseCode dan spesifikasi tidak menetapkannya." });
+  if (input.requestSchema !== undefined) {
+    if (!input.requestSchema || !asObject(input.requestSchema)) checks.push({ name: "Request schema", status: "not_executed", detail: "Spesifikasi tidak memiliki request schema." });
+    else if (input.requestBodyText == null) checks.push({ name: "Request schema", status: "not_executed", detail: "Request tidak mengirim body JSON." });
+    else {
+      let parsed: unknown = null;
+      let requestJson = false;
+      try { parsed = input.requestBodyText ? JSON.parse(input.requestBodyText) : null; requestJson = true; } catch { requestJson = false; }
+      if (!requestJson) checks.push({ name: "Request schema", status: "failed", detail: "Body request bukan JSON, schema tidak dapat diperiksa." });
+      else {
+        try {
+          const validateRequest = ajv.compile(input.requestSchema);
+          const requestOk = validateRequest(parsed);
+          const requestDetails = requestOk ? "Body request sesuai schema." : (validateRequest.errors ?? []).slice(0, 8).map(item => `${item.instancePath || "/"} ${item.message ?? "tidak sesuai"}`).join("; ");
+          checks.push({ name: "Request schema", status: requestOk ? "passed" : "failed", detail: requestDetails });
+        } catch (error) { checks.push({ name: "Request schema", status: "failed", detail: `Schema request tidak dapat dipakai: ${error instanceof Error ? error.message : "tidak valid"}.` }); }
+      }
+    }
+  }
   if (input.responseSchema && asObject(input.responseSchema)) {
     if (!json) checks.push({ name: "JSON Schema", status: "failed", detail: "Response bukan JSON, schema tidak dapat diperiksa." });
     else {
