@@ -41,10 +41,11 @@ import {pdfCaptureProfile,type PdfCaptureProfile} from "./pdf-browser";
 import {listMasterData} from "./master-data-list";
 import {listUsers} from "./list-users";
 import {ApiWorkspace} from "./api-workspace";
+import {replaceServiceGrants} from "./api-service-store";
 
 type Scenario={id:string;group:string;service:string;scenario:string;expected:string;expectedCode:string|null};
 type Input=Record<string,unknown>;
-const kinds=new Set(["client","project","environment","snap_user","api_workspace_user","service","endpoint","template","sim_provider","sim_service"]);
+const kinds=new Set(["client","project","environment","snap_user","service","endpoint","template","sim_provider","sim_service"]);
 const parentKinds:Record<string,string>={project:"client",environment:"project",service:"endpoint",template:"endpoint",sim_service:"sim_provider"};
 const get=(rows:RecordRow[],id:unknown,kind:string)=>rows.find(row=>row.id===id&&row.kind===kind);
 const value=(row:RecordRow|undefined,key:string)=>String(row?.data[key]??"");
@@ -159,8 +160,13 @@ export class AutoSnapController {
       }
       const user=await this.user(req);if(!user)return this.fail(res,clientError("Sesi login diperlukan.",401));
       if(action.startsWith("workspace")){
-        if(!can(user,"api_workspace"))return this.fail(res,clientError("Anda tidak memiliki privilege API Workspace.",403));
-        if(action==="workspaceSend")await this.enforceRateLimit(`workspace:${user.id}`,30,10*60_000);
+        const serviceAdmin=action.startsWith("workspaceAdmin");
+        const serviceGrant=action.startsWith("workspaceGrant");
+        if(serviceAdmin&&!can(user,"master_data"))return this.fail(res,clientError("Anda tidak memiliki privilege Master Data.",403));
+        else if(serviceGrant&&!can(user,"user_management"))return this.fail(res,clientError("Anda tidak memiliki privilege User Management.",403));
+        else if(!serviceAdmin&&!serviceGrant&&!can(user,"api_workspace"))return this.fail(res,clientError("Anda tidak memiliki privilege API Workspace.",403));
+        if(action==="workspaceExecute")await this.enforceRateLimit(`workspace:${user.id}`,30,10*60_000);
+        if(action==="workspaceAdminImport")await this.enforceRateLimit(`workspace-import:${user.id}`,10,60_000);
         return res.json(await new ApiWorkspace(this.db).run(action,input,user));
       }
       if(action==="logout"){
@@ -276,8 +282,9 @@ export class AutoSnapController {
         if(!can(user,"user_management"))return this.fail(res,clientError("Anda tidak memiliki privilege User Management.",403));
         if(input.role==="admin"&&user.role!=="admin")return this.fail(res,clientError("Hanya admin yang boleh membuat akun admin.",403));
         const privileges=assertAssignablePrivileges(user,input.privileges);
-        await createAccount(this.db,{...input,privileges},input.role==="admin"?"admin":"petugas",true);
-        await writeAudit(this.db,user.id,"user_create","user",null,{username:input.username,role:input.role==="admin"?"admin":"petugas"});
+        const createdId=await createAccount(this.db,{...input,privileges},input.role==="admin"?"admin":"petugas",true);
+        if(Array.isArray(input.serviceIds))await replaceServiceGrants(this.db,createdId,input.serviceIds,user.id);
+        await writeAudit(this.db,user.id,"user_create","user",createdId,{username:input.username,role:input.role==="admin"?"admin":"petugas"});
         return res.json({ok:true});
       }
       if(action==="userDelete"){
@@ -289,7 +296,12 @@ export class AutoSnapController {
       if(action==="save")return await this.save(res,input,user);
       if(action==="saveConnection"){const result=await saveConnection(this.db,input);await writeAudit(this.db,user.id,"save_connection","environment",String(result.id??""),{});return res.json(result);}
       if(action==="delete")return await this.remove(res,input,user);
-      if(action==="userUpdate"){await updateAccount(this.db,input,user);await writeAudit(this.db,user.id,"user_update","user",String(input.id??user.id),{fields:Object.keys(input).filter(k=>k!=="password"&&k!=="currentPassword")});return res.json({ok:true});}
+      if(action==="userUpdate"){
+        await updateAccount(this.db,input,user);
+        if(Array.isArray(input.serviceIds))await replaceServiceGrants(this.db,String(input.id??user.id),input.serviceIds,user.id);
+        await writeAudit(this.db,user.id,"user_update","user",String(input.id??user.id),{fields:Object.keys(input).filter(k=>k!=="password"&&k!=="currentPassword"&&k!=="serviceIds")});
+        return res.json({ok:true});
+      }
       if(action==="downloadAspiActivityPdf"){
         await this.enforceRateLimit(`pdf:${user.id}`,20,10*60_000);
         if(!can(user,"dev_site")&&!can(user,"client_simulator"))return this.fail(res,clientError("Anda tidak memiliki privilege untuk mengunduh bukti ini.",403));
@@ -574,7 +586,6 @@ export class AutoSnapController {
     if(old&&old.kind!==kind)return this.fail(res,clientError("Jenis data tidak dapat diubah."));
     if(kind==="endpoint"&&parentId)return this.fail(res,clientError("Dev Site Endpoint adalah akar konfigurasi; parent harus kosong."));
     if(kind==="sim_provider"&&parentId)return this.fail(res,clientError("Penyedia Client Simulator adalah akar; parent harus kosong."));
-    if(kind==="api_workspace_user"&&parentId)return this.fail(res,clientError("User API Workspace adalah data utama; parent harus kosong."));
     // Keep Dev Site and Client Simulator master-data trees isolated.
     if(kind==="service"&&parentId&&get(rows,parentId,"sim_provider"))return this.fail(res,clientError("API Service Dev Site tidak dapat digantungkan pada Penyedia Client Simulator."));
     if(kind==="sim_service"&&parentId&&get(rows,parentId,"endpoint"))return this.fail(res,clientError("API Service Client Simulator tidak dapat digantungkan pada Dev Site Endpoint."));
@@ -609,20 +620,6 @@ export class AutoSnapController {
       data.displayUsername=displayUsername;
       data.email=email;
       data.username=email;
-    }
-    if(kind==="api_workspace_user"){
-      const username=String(data.username??"").trim().replace(/[ \t\f\v]+/g," ");
-      const email=String(data.email??"").trim().toLowerCase();
-      if(!username)return this.fail(res,clientError("Username / ID User API Workspace wajib diisi."));
-      if(username.length>80||/[\r\n]/.test(username))return this.fail(res,clientError("Username / ID User API Workspace maksimal 80 karakter tanpa baris baru."));
-      if(email&&!/^\S+@\S+\.\S+$/.test(email))return this.fail(res,clientError("Email User API Workspace harus valid jika diisi."));
-      if(email&&rows.some(row=>row.kind==="api_workspace_user"&&row.id!==id&&String(row.data.email??"").trim().toLowerCase()===email))return this.fail(res,clientError("Email User API Workspace sudah digunakan.",409));
-      if(rows.some(row=>row.kind==="api_workspace_user"&&row.id!==id&&String(row.data.username??"").trim().toLowerCase()===username.toLowerCase()))return this.fail(res,clientError("Username / ID User API Workspace sudah digunakan.",409));
-      data.username=username;
-      data.email=email;
-      delete data.team;
-      delete data.description;
-      delete data.active;
     }
     if(kind==="service"&&data.config)validateConfig(data.config);
     if(kind==="service"&&data.code&&!/^\d{2}$/.test(String(data.code)))return this.fail(res,clientError("Service code harus dua digit."));

@@ -5,471 +5,224 @@ import type { Api, HistoryFilters, Run, State } from "./model";
 import { can } from "./privileges";
 import { operatorLabel, useHistory } from "./use-history";
 import UiIcon from "./ui-icon";
-import AppModal from "./app-modal";
 import IconButton from "./icon-button";
-import ApiKeyValueEditor, { type WorkspacePair } from "./api-workspace-key-value-editor";
-import ApiWorkspaceEnvironmentModal, { type WorkspaceEnvironment } from "./api-workspace-environment-modal";
-import ApiWorkspaceImportModal from "./api-workspace-import-modal";
 import HistoryFilter from "./history-filter";
 import { rangeForPeriod } from "./history-period";
 import { HistoryPager, HistoryToolbar } from "./testing-shared";
+import AppModal from "./app-modal";
+import ApiServiceDocumentation from "./api-service-documentation";
+import ApiRequestDiagnostics, { type ApiDiagnosticData, type ApiRequestMetadata, type ApiTransportError } from "./api-request-diagnostics";
 
-type Pair = WorkspacePair;
-type Signature = { algorithm: "none" | "hmac-sha256" | "hmac-sha512" | "manual"; header: string; secret: string; payload: string };
-type Draft = {
-  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-  url: string;
-  params: Pair[];
-  headers: Pair[];
-  auth: { type: "none" | "basic" | "bearer" | "apikey" | "custom"; username: string; password: string; token: string; header: string; in: "header" | "query"; headers: Pair[] };
-  signature: Signature;
-  bodyMode: "none" | "json" | "raw" | "form" | "urlencoded";
-  body: string;
-  expectedHttpStatus: string;
-  expectedResponseCode: string;
-  maxDurationMs: string;
+type HeaderField = { name: string; value: string; required: boolean; editable: boolean };
+type ParamField = { name: string; in: "query" | "path"; dataType: string; required: boolean; editable: boolean; defaultValue: string; description: string };
+type Service = {
+  id: string; code: string; name: string; description: string; category: string; method: string; endpoint: string;
+  active: boolean;
+  headers: HeaderField[]; parameters: ParamField[];
+  body: { mode: string; template: string; editable: boolean; requiredFields: string[]; readOnlyFields: string[] };
+  authType: string; scripts: { fn: string; header: string }[];
+  response: { expectedHttpStatus: number | null; expectedResponseCode: string | null; requiredFields?: string[]; schema?: string; responseCodes?: Array<{ httpStatus: number | null; code: string; message: string; description?: string }> };
 };
-type RequestRow = { id: string; collection_id: string; name: string; description: string; folder_path: string; sort_order: number; spec_operation_id: string | null; specification_id?: string | null; draft: Draft };
-type Collection = { id: string; name: string; description: string };
-type Environment = WorkspaceEnvironment;
-type Spec = { id: string; name: string; version: string; format: string; source_name: string; operations: number };
-type Operation = { id: string; method: string; path: string; summary: string; detail: Record<string, unknown> };
-type Check = { name: string; status: "passed" | "failed" | "warning" | "not_executed"; detail: string };
-type WorkspaceUser = { id: string; name: string; username: string; email: string };
+type Check = { name: string; status: string; detail: string };
+type Result = { historyId: string; endpoint: string; httpStatus: number | null; durationMs: number; responseBytes: number; statusText: string; headers: unknown; body: string; checks: Check[]; validation: string; responseCode: string | null; transportError: ApiTransportError | null; diagnostics: ApiRequestMetadata | null };
 
-const emptyDraft = (): Draft => ({
-  method: "GET", url: "{{BASE_URL}}", params: [], headers: [],
-  auth: { type: "none", username: "", password: "", token: "", header: "X-API-KEY", in: "header", headers: [] },
-  signature: { algorithm: "none", header: "X-SIGNATURE", secret: "", payload: "" },
-  bodyMode: "none", body: "", expectedHttpStatus: "", expectedResponseCode: "", maxDurationMs: "",
-});
+const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
-function object(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
+function runContext(run: Run) {
+  const request = object(run.request) ? run.request : {};
+  return object(request.context) ? request.context : {};
 }
 
-function draftFrom(value: unknown): Draft {
-  const base = emptyDraft();
-  if (!object(value)) return base;
-  const auth = object(value.auth) ? value.auth : {};
-  const signature = object(value.signature) ? value.signature : {};
-  const authType = String(auth.type) === "oauth2" ? "bearer" : String(auth.type);
-  return {
-    ...base,
-    method: ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(String(value.method)) ? value.method as Draft["method"] : "GET",
-    url: String(value.url ?? base.url),
-    params: Array.isArray(value.params) ? value.params as Pair[] : [],
-    headers: Array.isArray(value.headers) ? value.headers as Pair[] : [],
-    bodyMode: ["none", "json", "raw", "form", "urlencoded"].includes(String(value.bodyMode)) ? value.bodyMode as Draft["bodyMode"] : "none",
-    body: String(value.body ?? ""),
-    expectedHttpStatus: value.expectedHttpStatus == null ? "" : String(value.expectedHttpStatus),
-    expectedResponseCode: String(value.expectedResponseCode ?? ""),
-    maxDurationMs: value.maxDurationMs == null ? "" : String(value.maxDurationMs),
-    auth: {
-      ...base.auth,
-      type: ["none", "basic", "bearer", "apikey", "custom"].includes(authType) ? authType as Draft["auth"]["type"] : "none",
-      username: String(auth.username ?? ""),
-      password: String(auth.password ?? ""),
-      token: String(auth.token ?? ""),
-      header: String(auth.header ?? "Authorization"),
-      in: auth.in === "query" ? "query" : "header",
-      headers: Array.isArray(auth.headers) ? auth.headers as Pair[] : [],
-    },
-    signature: {
-      algorithm: ["hmac-sha256", "hmac-sha512", "manual"].includes(String(signature.algorithm)) ? signature.algorithm as Signature["algorithm"] : "none",
-      header: String(signature.header ?? "X-SIGNATURE"),
-      secret: String(signature.secret ?? ""),
-      payload: String(signature.payload ?? ""),
-    },
+function runTransportError(run: Run) {
+  const response = object(run.response) ? run.response : {};
+  const transport = object(response.transport) ? response.transport : null;
+  if (transport) return {
+    code: String(transport.code ?? "NETWORK_ERROR"),
+    text: String(transport.message ?? response.error ?? "Koneksi ke server gagal."),
   };
+  return typeof response.error === "string" && response.error ? { code: "", text: response.error } : null;
 }
 
-function manualPath(url: string) {
-  const expanded = url.replace(/\{\{[^}]+\}\}/g, "");
-  const absolute = expanded.includes("://") ? expanded : `https://placeholder.local${expanded.startsWith("/") ? expanded : `/${expanded}`}`;
-  try { return new URL(absolute).pathname || "/"; } catch { return expanded.startsWith("/") ? expanded.split("?")[0] : "/"; }
-}
-
-function upsertTimestamp(headers: Pair[]) {
-  const index = headers.findIndex(row => row.key.trim().toLowerCase() === "x-timestamp");
-  if (index >= 0) return headers.map((row, item) => item === index ? { ...row, key: row.key || "X-TIMESTAMP", value: "{{TIMESTAMP}}", enabled: true } : row);
-  return [...headers, { key: "X-TIMESTAMP", value: "{{TIMESTAMP}}", enabled: true }];
-}
-
-function payloadDraft(draft: Draft) {
+function diagnosticFromRun(run: Run): ApiDiagnosticData {
+  const root = object(run.request) ? run.request : {};
+  const request = object(root.request) ? root.request : {};
+  const diagnostics = object(request.diagnostics) ? request.diagnostics as ApiRequestMetadata : null;
+  const context = object(root.context) ? root.context : {};
+  const response = object(run.response) ? run.response : {};
+  const legacyError = typeof response.error === "string" ? response.error.trim() : "";
+  const transport = object(response.transport) ? response.transport as ApiTransportError : legacyError ? {
+    kind: "network", code: "LEGACY_NETWORK_ERROR", title: "Koneksi ke server gagal",
+    message: legacyError, action: "Ulangi pengujian untuk memperoleh kode transport dan diagnosis yang lebih rinci.",
+  } : null;
   return {
-    ...draft,
-    expectedHttpStatus: draft.expectedHttpStatus ? Number(draft.expectedHttpStatus) : null,
-    expectedResponseCode: draft.expectedResponseCode || null,
-    maxDurationMs: draft.maxDurationMs ? Number(draft.maxDurationMs) : null,
+    historyId: run.id,
+    endpoint: String(context.endpoint ?? request.url ?? ""),
+    durationMs: run.duration_ms ?? 0,
+    httpStatus: run.http_status,
+    validation: String(context.validation ?? ""),
+    transportError: transport,
+    diagnostics,
   };
-}
-
-function Pretty({ text }: { text: string }) {
-  let value: unknown;
-  try { value = JSON.parse(text); } catch { return <pre className="snippet-code workspace-response-body">{text || "Tidak ada body."}</pre>; }
-  return <pre className="snippet-code workspace-response-body">{JSON.stringify(value, null, 2)}</pre>;
 }
 
 export default function ApiWorkspacePanel({ state, api, setError, setNotice }: { state: State; api: Api; setError: (value: string) => void; setNotice: (value: string) => void }) {
-  const [collections, setCollections] = useState<Collection[]>([]);
-  const [requests, setRequests] = useState<RequestRow[]>([]);
-  const [environments, setEnvironments] = useState<Environment[]>([]);
-  const [specs, setSpecs] = useState<Spec[]>([]);
-  const [workspaceUsers, setWorkspaceUsers] = useState<WorkspaceUser[]>([]);
-  const [workspaceUserId, setWorkspaceUserId] = useState("");
-  const [operations, setOperations] = useState<Operation[]>([]);
-  const [selectedSpec, setSelectedSpec] = useState("");
-  const [selectedOperation, setSelectedOperation] = useState("");
-  const [collectionId, setCollectionId] = useState("");
-  const [requestId, setRequestId] = useState("");
-  const [requestName, setRequestName] = useState("Request baru");
-  const [requestDescription, setRequestDescription] = useState("");
-  const [requestFolder, setRequestFolder] = useState("");
-  const [savedRequestName, setSavedRequestName] = useState("Request baru");
-  const [draft, setDraft] = useState<Draft>(emptyDraft);
-  const [savedDraft, setSavedDraft] = useState<Draft>(emptyDraft);
-  const [environmentId, setEnvironmentId] = useState("");
+  const [services, setServices] = useState<Service[]>([]);
   const [query, setQuery] = useState("");
-  const [builderTab, setBuilderTab] = useState<"Params" | "Authorization" | "Headers" | "Body">("Params");
-  const [centerTab, setCenterTab] = useState<"Request" | "History">("Request");
-  const [responseTab, setResponseTab] = useState<"Pretty" | "Raw" | "Preview" | "Headers" | "Test Results">("Pretty");
+  const [category, setCategory] = useState("");
+  const [selectedId, setSelectedId] = useState("");
+  const [headers, setHeaders] = useState<Record<string, string>>({});
+  const [params, setParams] = useState<Record<string, string>>({});
+  const [body, setBody] = useState("");
+  const [tab, setTab] = useState<"Request" | "History">("Request");
+  const [responseTab, setResponseTab] = useState<"Pretty" | "Raw" | "Headers" | "Validasi">("Pretty");
   const [sending, setSending] = useState(false);
-  const [result, setResult] = useState<{ httpStatus: number | null; durationMs: number; responseBytes: number; statusText: string; headers: unknown; body: string; checks: Check[]; validation: string } | null>(null);
+  const [docsOpen, setDocsOpen] = useState(false);
+  const [result, setResult] = useState<Result | null>(null);
+  const [selectedRun, setSelectedRun] = useState<Run | null>(null);
+  const [sentCount, setSentCount] = useState(0);
   const [historyRange, setHistoryRange] = useState(() => rangeForPeriod("today"));
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>({ scope: can(state.user, "history", "view_all") ? "all" : "mine" });
   const [historySearch, setHistorySearch] = useState("");
   const [historyOffset, setHistoryOffset] = useState(0);
   const [historyPageSize, setHistoryPageSize] = useState(20);
-  const [envOpen, setEnvOpen] = useState(false);
-  const [specOpen, setSpecOpen] = useState(false);
-  const [postmanOpen, setPostmanOpen] = useState(false);
-  const [collectionOpen, setCollectionOpen] = useState(false);
-  const [collectionName, setCollectionName] = useState("");
-  const [collectionDescription, setCollectionDescription] = useState("");
-  const [specFormat, setSpecFormat] = useState("openapi-json");
-  const [specText, setSpecText] = useState("");
-  const [specName, setSpecName] = useState("");
-  const viewAll = can(state.user, "history", "view_all");
-  const isAdmin = state.user?.role === "admin";
-  const historyView = useHistory(api, historyRange, "api_workspace", historySearch, historyOffset, historyPageSize, state.runs, historyFilters);
+  const historyView = useHistory(api, historyRange, "api_workspace", historySearch, historyOffset, historyPageSize, sentCount, historyFilters);
 
   const load = useCallback(async () => {
-    const data = await api("workspaceState");
-    setCollections((data.collections as Collection[]) ?? []);
-    setRequests(((data.requests as RequestRow[]) ?? []).map(item => ({ ...item, folder_path: item.folder_path ?? "", draft: draftFrom(item.draft) })));
-    setEnvironments((data.environments as Environment[]) ?? []);
-    setSpecs((data.specifications as Spec[]) ?? []);
-    const nextUsers = (data.workspaceUsers as WorkspaceUser[]) ?? [];
-    setWorkspaceUsers(nextUsers);
-    setWorkspaceUserId(current => nextUsers.some(item => item.id === current) ? current : "");
+    const data = await api("workspaceCatalog");
+    setServices((data.services as Service[]) ?? []);
   }, [api]);
+
   useEffect(() => {
     const timer = window.setTimeout(() => { void load().catch(error => setError((error as Error).message)); }, 0);
     return () => window.clearTimeout(timer);
   }, [load, setError]);
 
-  function chooseRequest(row: RequestRow) {
-    setRequestId(row.id); setCollectionId(row.collection_id); setRequestName(row.name); setSavedRequestName(row.name);
-    setRequestDescription(row.description ?? ""); setRequestFolder(row.folder_path ?? "");
-    const next = draftFrom(row.draft); setDraft(next); setSavedDraft(next); setSelectedOperation(row.spec_operation_id ?? "");
-    if (row.specification_id) void openSpec(row.specification_id, row.spec_operation_id ?? "");
-  }
-  function newRequest() {
-    setRequestId(""); setRequestName("Request baru"); setSavedRequestName("Request baru"); setRequestDescription(""); setRequestFolder("");
-    const next = emptyDraft(); setDraft(next); setSavedDraft(next); setSelectedOperation(""); setResult(null); setCenterTab("Request");
-  }
-  const normalizedQuery = query.trim().toLowerCase();
-  const visibleCollections = collections.filter(item => !normalizedQuery || item.name.toLowerCase().includes(normalizedQuery) || requests.some(row => row.collection_id === item.id && `${row.folder_path} ${row.name} ${row.draft.method}`.toLowerCase().includes(normalizedQuery)));
-  const collectionRequests = requests.filter(item => item.collection_id === collectionId).sort((a, b) => a.sort_order - b.sort_order);
-  const requestGroups = collectionRequests.reduce<Map<string, RequestRow[]>>((groups, row) => {
-    const folder = row.folder_path || "";
-    groups.set(folder, [...(groups.get(folder) ?? []), row]);
-    return groups;
-  }, new Map());
-  const operation = operations.find(item => item.id === selectedOperation);
-  const detail = operation && object(operation.detail) ? operation.detail : null;
+  const categories = [...new Set(services.map(item => item.category).filter(Boolean))];
+  const visible = services.filter(item => (!category || item.category === category) && (!query || `${item.name} ${item.code} ${item.method} ${item.endpoint} ${item.category}`.toLowerCase().includes(query.toLowerCase())));
+  const selected = services.find(item => item.id === selectedId) ?? null;
 
-  async function saveCollection() {
-    try {
-      const saved = await api("workspaceSaveCollection", { id: collectionId || undefined, name: collectionName, description: collectionDescription });
-      setCollectionId(String(saved.id ?? collectionId)); setCollectionOpen(false); setNotice("Collection disimpan."); await load();
-    } catch (error) { setError((error as Error).message); }
+  function resetRequest(service: Service | null = selected) {
+    setSelectedRun(null);
+    setResult(null);
+    setResponseTab("Pretty");
+    if (!service) {
+      setHeaders({});
+      setParams({});
+      setBody("");
+      return;
+    }
+    setHeaders(Object.fromEntries(service.headers.filter(item => item.editable).map(item => [item.name, item.value])));
+    setParams(Object.fromEntries(service.parameters.filter(item => item.editable).map(item => [item.name, item.defaultValue])));
+    setBody(service.body.template);
   }
-  async function saveRequest() {
-    if (!collectionId) { setError("Pilih collection terlebih dahulu."); return; }
-    try {
-      const saved = await api("workspaceSaveRequest", { id: requestId || undefined, collectionId, name: requestName, description: requestDescription, folderPath: requestFolder, specOperationId: selectedOperation || null, draft: payloadDraft(draft) });
-      setRequestId(String(saved.id ?? requestId)); setSavedDraft(draft); setSavedRequestName(requestName); setNotice("Request disimpan."); await load();
-    } catch (error) { setError((error as Error).message); }
+
+  function choose(service: Service) {
+    setSelectedId(service.id);
+    setDocsOpen(false);
+    setTab("Request");
+    resetRequest(service);
   }
+
+  function refreshActiveTab() {
+    if (tab === "Request") {
+      resetRequest();
+      setNotice("Form request dikembalikan ke template awal.");
+      return;
+    }
+    setSelectedRun(null);
+    historyView.refresh();
+    setNotice("History dimuat ulang.");
+  }
+
   async function send() {
-    if (!workspaceUserId) { setError("Pilih User API Workspace sebelum mengirim request."); return; }
-    setSending(true); setError(""); setResult(null);
+    if (!selected) return;
+    setSending(true); setError("");
     try {
-      const response = await api("workspaceSend", { workspaceUserId, requestId: requestId || undefined, name: requestName, environmentId: environmentId || undefined, specOperationId: selectedOperation || undefined, draft: payloadDraft(draft) });
+      const response = await api("workspaceExecute", { serviceId: selected.id, headers, params, body });
       setResult({
+        historyId: String(response.historyId ?? ""), endpoint: String(response.endpoint ?? selected.endpoint),
         httpStatus: typeof response.httpStatus === "number" ? response.httpStatus : null,
         durationMs: Number(response.durationMs ?? 0), responseBytes: Number(response.responseBytes ?? 0),
         statusText: String(response.statusText ?? ""), headers: response.headers, body: String(response.body ?? ""),
         checks: Array.isArray(response.checks) ? response.checks as Check[] : [], validation: String(response.validation ?? ""),
+        responseCode: typeof response.responseCode === "string" ? response.responseCode : null,
+        transportError: object(response.transportError) ? response.transportError as ApiTransportError : null,
+        diagnostics: object(response.diagnostics) ? response.diagnostics as ApiRequestMetadata : null,
       });
-      setResponseTab("Pretty");
-      historyView.refresh();
+      setSentCount(count => count + 1);
+      setNotice("Response diterima.");
     } catch (error) { setError((error as Error).message); }
     finally { setSending(false); }
   }
-  async function openSpec(id: string, operationId = "") {
-    setSelectedSpec(id);
-    setSelectedOperation(operationId);
-    if (!id) { setOperations([]); return; }
-    try {
-      const data = await api("workspaceSpecDetail", { id });
-      const next = (data.operations as Operation[]) ?? [];
-      setOperations(next);
-      setSelectedOperation(operationId && next.some(item => item.id === operationId) ? operationId : "");
-    } catch (error) { setError((error as Error).message); }
-  }
-  async function importSpec() {
-    try {
-      if (specFormat === "pdf") {
-        const dataBase64 = specText.includes(",") ? specText.split(",")[1] : specText;
-        await api("workspaceImportSpec", { format: "pdf", name: specName || "Dokumentasi PDF", dataBase64, sourceName: specName });
-      } else await api("workspaceImportSpec", { format: specFormat, name: specName, document: specText, ...manualFields() });
-      setSpecOpen(false); setSpecText(""); setNotice("Spesifikasi disimpan."); await load();
-    } catch (error) { setError((error as Error).message); }
-  }
-  function manualFields() {
-    if (specFormat !== "manual") return {};
-    let requestSchema: unknown = null, responseSchema: unknown = null;
-    const lines = specText.split(/\n---\n/);
-    if (lines[0]?.trim()) requestSchema = JSON.parse(lines[0]);
-    if (lines[1]?.trim()) responseSchema = JSON.parse(lines[1]);
-    return { method: draft.method, path: manualPath(draft.url), summary: specName, requestSchema, responseSchema, expectedHttpStatus: draft.expectedHttpStatus || null, expectedResponseCode: draft.expectedResponseCode || null };
-  }
-  function runContext(run: Run) {
-    const request = object(run.request) ? run.request : {};
-    const context = object(request.context) ? request.context : {};
-    const response = object(run.response) ? run.response : {};
-    return { request, context, response };
-  }
-  function openHistory(run: Run) {
-    const { request, context, response } = runContext(run);
-    const body = response.body;
-    setResult({
-      httpStatus: run.http_status,
-      durationMs: Number(run.duration_ms ?? 0),
-      responseBytes: 0,
-      statusText: String(response.error || context.validation || run.status),
-      headers: response.headers ?? {},
-      body: typeof body === "string" ? body : JSON.stringify(body ?? "", null, 2),
-      checks: Array.isArray(request.checks) ? request.checks as Check[] : [],
-      validation: String(context.validation ?? run.status),
-    });
-    setCenterTab("Request");
-    setResponseTab("Test Results");
-  }
-  function replayHistory(run: Run) {
-    const { context } = runContext(run);
-    const saved = requests.find(item => item.id === context.requestId);
-    if (!saved) { setError("Request asal sudah dihapus. History tidak menyimpan credential untuk dikirim ulang."); return; }
-    chooseRequest(saved);
-    const userId = typeof context.workspaceUserId === "string" ? context.workspaceUserId : "";
-    setWorkspaceUserId(userId && workspaceUsers.some(item => item.id === userId) ? userId : "");
-    setCenterTab("Request");
-    setNotice("Request dimuat. Periksa User API Workspace dan environment sebelum Kirim.");
-  }
-  async function move(index: number, direction: -1 | 1) {
-    const next = collectionRequests.slice();
-    const target = index + direction;
-    if (target < 0 || target >= next.length) return;
-    const [item] = next.splice(index, 1); next.splice(target, 0, item);
-    try { await api("workspaceReorderRequests", { collectionId, ids: next.map(row => row.id) }); await load(); }
-    catch (error) { setError((error as Error).message); }
-  }
 
-  function applyOperation() {
-    if (!operation || !detail) return;
-    const path = String(detail.path ?? operation.path ?? "/");
-    let url = `{{BASE_URL}}${path.startsWith("/") ? path : `/${path}`}`;
-    if (draft.url && !draft.url.includes("{{BASE_URL}}")) {
-      try { const current = new URL(draft.url); current.pathname = path; current.search = ""; url = current.toString(); } catch { /* keep variable URL */ }
-    }
-    const parameters = Array.isArray(detail.parameters) ? detail.parameters.filter(object) : [];
-    const params = parameters.filter(item => item.in === "query").map(item => ({ key: String(item.name ?? ""), value: "", enabled: true }));
-    const headers = parameters.filter(item => item.in === "header").map(item => ({ key: String(item.name ?? ""), value: "", enabled: true }));
-    const schema = object(detail.requestSchema) ? detail.requestSchema : null;
-    const sample = (value: Record<string, unknown>, depth = 0): unknown => {
-      if (depth > 5) return null;
-      if (value.example !== undefined) return value.example;
-      if (value.default !== undefined) return value.default;
-      if (Array.isArray(value.enum) && value.enum.length) return value.enum[0];
-      if (value.type === "object" || object(value.properties)) return Object.fromEntries(Object.entries(object(value.properties) ? value.properties : {}).map(([key, child]) => [key, object(child) ? sample(child, depth + 1) : null]));
-      if (value.type === "array") return [object(value.items) ? sample(value.items, depth + 1) : null];
-      if (value.type === "boolean") return false;
-      if (value.type === "integer" || value.type === "number") return 0;
-      return "";
-    };
-    setDraft({
-      ...draft,
-      method: operation.method as Draft["method"], url,
-      params: params.length ? params : draft.params,
-      headers: headers.length ? headers : draft.headers,
-      bodyMode: schema ? "json" : draft.bodyMode,
-      body: schema ? JSON.stringify(sample(schema), null, 2) : draft.body,
-      expectedHttpStatus: detail.expectedHttpStatus == null ? draft.expectedHttpStatus : String(detail.expectedHttpStatus),
-      expectedResponseCode: detail.expectedResponseCode == null ? draft.expectedResponseCode : String(detail.expectedResponseCode),
-    });
-    setRequestName(operation.summary || `${operation.method} ${operation.path}`); setNotice("Endpoint spesifikasi diterapkan ke request. Periksa nilai parameter sebelum mengirim.");
-  }
-
-  const savedRequest = requests.find(item => item.id === requestId);
-  const dirty = requestName !== savedRequestName || requestDescription !== (savedRequest?.description ?? "") || requestFolder !== (savedRequest?.folder_path ?? "") || JSON.stringify(draft) !== JSON.stringify(savedDraft);
-
-  return <div className="workspace-layout">
-    <section className="card workspace-panel workspace-sidebar" aria-label="Collection">
-      <div className="section-header"><div><h2>Collection</h2></div><div className="inline-actions"><IconButton action="add" tone="primary" label="Collection baru" onClick={() => { setCollectionId(""); setCollectionName(""); setCollectionDescription(""); setCollectionOpen(true); }} /><IconButton action="download" label="Impor Postman" onClick={() => setPostmanOpen(true)} /></div></div>
-      <label className="workspace-search"><UiIcon name="search" /><input aria-label="Cari collection atau request" value={query} onChange={event => setQuery(event.target.value)} placeholder="Cari collection…" /></label>
+  return <div className="workspace-layout service-layout">
+    <section className="card workspace-panel workspace-sidebar" aria-label="API Service">
+      <div className="section-header"><div><h2>API Service</h2></div><IconButton action="refresh" label="Muat service" onClick={() => void load().catch(error => setError((error as Error).message))} /></div>
+      <label className="workspace-search"><UiIcon name="search" /><input aria-label="Cari service" value={query} onChange={event => setQuery(event.target.value)} placeholder="Cari service" /></label>
+      <label className="form-field"><span>Kategori</span><select aria-label="Filter kategori service" value={category} onChange={event => setCategory(event.target.value)}><option value="">Semua</option>{categories.map(item => <option key={item}>{item}</option>)}</select></label>
       <div className="workspace-tree">
-        {visibleCollections.map(collection => <div key={collection.id} className="collection-node">
-          <div className={`collection-row ${collection.id === collectionId ? "active" : ""}`}><button type="button" className="collection-select" onClick={() => { setCollectionId(collection.id); setCollectionName(collection.name); setCollectionDescription(collection.description ?? ""); newRequest(); }}><UiIcon name="workspace" /><span>{collection.name}</span><small>{requests.filter(item => item.collection_id === collection.id).length}</small></button>{collection.id === collectionId && <IconButton action="edit" label={`Edit ${collection.name}`} onClick={() => setCollectionOpen(true)} />}</div>
-          {collection.id === collectionId && <div className="collection-requests">
-            {[...requestGroups.entries()].map(([folder, rows]) => <div key={folder || "root"} className="request-group">
-              {folder && <div className="folder-label"><UiIcon name="data" /><span>{folder}</span></div>}
-              {rows.map(row => { const index = collectionRequests.findIndex(item => item.id === row.id); return <div key={row.id} className={`request-row ${row.id === requestId ? "active" : ""}`}>
-                <button type="button" className="request-select" onClick={() => chooseRequest(row)}><span className={`method-label method-${row.draft.method.toLowerCase()}`}>{row.draft.method}</span><span>{row.name}</span></button>
-                <div className="request-order"><button type="button" disabled={index === 0} onClick={() => void move(index, -1)} aria-label={`Naikkan ${row.name}`}>↑</button><button type="button" disabled={index === collectionRequests.length - 1} onClick={() => void move(index, 1)} aria-label={`Turunkan ${row.name}`}>↓</button></div>
-              </div>; })}
-            </div>)}
-            {!collectionRequests.length && <p className="empty-note compact">Collection ini belum memiliki request.</p>}
-          </div>}
-        </div>)}
-        {!visibleCollections.length && <div className="workspace-empty"><UiIcon name="workspace" size={22} /><strong>{collections.length ? "Tidak ditemukan" : "Belum ada collection"}</strong><span>{collections.length ? "Coba kata kunci lain." : "Buat collection atau impor file Postman untuk memulai."}</span></div>}
+        {visible.map(service => <button key={service.id} type="button" className={`service-pick ${service.id === selectedId ? "active" : ""} ${service.active ? "" : "inactive"}`.trim()} onClick={() => choose(service)}>
+          <span className={`method-label method-${service.method.toLowerCase()}`}>{service.method}</span>
+          <span><strong>{service.name}</strong><small>{service.category || service.code}{service.active ? "" : " · Nonaktif"}</small></span>
+        </button>)}
+        {!visible.length && <p className="empty-note">Belum ada service.</p>}
       </div>
-      {collectionId && <button type="button" className="secondary-button workspace-new-request" onClick={newRequest}><UiIcon name="plus" /> Request baru</button>}
     </section>
 
     <section className="card workspace-panel" aria-label="Request dan response">
-      <div className="workspace-request-heading"><div><h2>{requestId ? requestName : "Request baru"}</h2><p>{collectionId ? collections.find(item => item.id === collectionId)?.name : "Pilih collection untuk menyimpan request"}{requestFolder ? ` / ${requestFolder}` : ""}</p></div>{dirty && <span className="status-badge warning">Belum disimpan</span>}</div>
-      <div className="tabs" role="tablist">
-        {(["Request", "History"] as const).map(tab => <button key={tab} type="button" role="tab" aria-selected={centerTab === tab} className={centerTab === tab ? "active" : ""} onClick={() => setCenterTab(tab)}>{tab === "Request" ? "Request" : "History"}</button>)}
+      <div className="workspace-tab-bar">
+        <div className="tabs" role="tablist" aria-label="API Workspace">
+          {(["Request", "History"] as const).map(item => <button key={item} type="button" role="tab" aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => { setSelectedRun(null); setTab(item); }}>{item}</button>)}
+        </div>
+        <IconButton action="refresh" label={tab === "Request" ? "Reset form request" : "Refresh history"} disabled={sending || (tab === "Request" ? !selected : historyView.loading)} onClick={refreshActiveTab} />
       </div>
-      {centerTab === "Request" && <>
-        <div className="workspace-actor">
-          <label className="form-field"><span>User API Workspace *</span><select aria-label="User API Workspace" value={workspaceUserId} onChange={event => setWorkspaceUserId(event.target.value)}><option value="">Pilih pelaksana testing</option>{workspaceUsers.map(item => <option key={item.id} value={item.id}>{item.name} · {item.username}</option>)}</select></label>
-          <p className="helper">Identitas ini dicatat pada setiap hit API dan History Testing. Akun AutoSNAP yang mengirim tetap dicatat terpisah untuk audit.</p>
-          {!workspaceUsers.length && <p className="field-error" role="alert">Belum ada User API Workspace aktif. Tambahkan melalui Master Data sebelum mengirim request.</p>}
-        </div>
+      {tab === "Request" && !selected && <p className="helper">Pilih API Service.</p>}
+      {tab === "Request" && selected && <>
+        <div className="workspace-request-heading"><div><h2>{selected.name}</h2><p>{selected.description || selected.code}</p></div><div className="inline-actions"><span className={`status-badge ${selected.active ? "passed" : "skipped"}`}>{selected.active ? "Aktif" : "Nonaktif"}</span><span className="status-badge">{selected.authType === "none" ? "No Auth" : selected.authType}</span><button type="button" className="secondary-button" onClick={() => setDocsOpen(true)}>Dokumentasi</button></div></div>
         <div className="workspace-url">
-          <select aria-label="HTTP method" value={draft.method} onChange={event => setDraft({ ...draft, method: event.target.value as Draft["method"] })}>{["GET", "POST", "PUT", "PATCH", "DELETE"].map(method => <option key={method}>{method}</option>)}</select>
-          <input aria-label="URL endpoint" value={draft.url} onChange={event => setDraft({ ...draft, url: event.target.value })} />
-          <button type="button" className="primary-button" disabled={sending || !draft.url.trim() || !workspaceUserId} onClick={() => void send()}>{sending ? "Mengirim…" : "Kirim"}</button>
+          <input aria-label="Method" value={selected.method} disabled />
+          <input aria-label="Endpoint" value={selected.endpoint} disabled />
+          <button type="button" className="primary-button" disabled={sending || !selected.active} onClick={() => void send()}>{sending ? "Mengirim…" : selected.active ? "Kirim" : "Nonaktif"}</button>
         </div>
-        <div className="form-grid">
-          <label className="form-field"><span>Nama request</span><input value={requestName} onChange={event => setRequestName(event.target.value)} /></label>
-          <label className="form-field"><span>Environment</span><select aria-label="Environment" value={environmentId} onChange={event => setEnvironmentId(event.target.value)}><option value="">Tanpa environment</option>{environments.map(item => <option key={item.id} value={item.id}>{item.name}{item.is_production ? " · Production" : ""}</option>)}</select></label>
-          <label className="form-field"><span>Folder</span><input value={requestFolder} onChange={event => setRequestFolder(event.target.value)} placeholder="Contoh: Accounts / Balance" /></label>
-          <label className="form-field"><span>Deskripsi</span><input value={requestDescription} onChange={event => setRequestDescription(event.target.value)} placeholder="Tujuan request ini" /></label>
-        </div>
-        <div className="inline-actions workspace-request-actions">
-          <button type="button" className="primary-button" disabled={!collectionId || !dirty} onClick={() => void saveRequest()}><UiIcon name="save" /> Simpan</button>
-          <button type="button" className="secondary-button" disabled={!requestId} onClick={() => void api("workspaceDuplicateRequest", { id: requestId }).then(async saved => { setRequestId(String(saved.id ?? "")); await load(); setNotice("Request berhasil diduplikasi."); }).catch(error => setError((error as Error).message))}>Duplikat</button>
-          <button type="button" className="secondary-button" disabled={!dirty} onClick={() => { setDraft(savedDraft); setRequestName(savedRequestName); setRequestDescription(savedRequest?.description ?? ""); setRequestFolder(savedRequest?.folder_path ?? ""); }}>Reset</button>
-          {requestId && <button type="button" className="danger-button" onClick={() => { if (!window.confirm(`Hapus request ${requestName}?`)) return; void api("workspaceDeleteRequest", { id: requestId }).then(() => { newRequest(); return load(); }).catch(error => setError((error as Error).message)); }}>Hapus request</button>}
-          <button type="button" className="secondary-button" onClick={() => setEnvOpen(true)}>Kelola environment</button>
-        </div>
-        <div className="tabs">{(["Params", "Authorization", "Headers", "Body"] as const).map(tab => <button key={tab} type="button" className={builderTab === tab ? "active" : ""} onClick={() => setBuilderTab(tab)}>{tab}</button>)}</div>
-        {builderTab === "Params" && <ApiKeyValueEditor rows={draft.params} onChange={params => setDraft({ ...draft, params })} keyLabel="Parameter" keyPlaceholder="query_parameter" emptyText="Belum ada query parameter." addLabel="Tambah parameter" />}
-        {builderTab === "Headers" && <>
-          <ApiKeyValueEditor rows={draft.headers} onChange={headers => setDraft({ ...draft, headers })} keyLabel="Header" keyPlaceholder="X-PARTNER-ID" emptyText="Belum ada header tambahan." addLabel="Tambah header" />
-          <div className="inline-actions">
-            <button type="button" className="secondary-button" onClick={() => setDraft({ ...draft, headers: upsertTimestamp(draft.headers) })}>X-TIMESTAMP otomatis</button>
-          </div>
-          <p className="helper">Nilai header dan parameter diubah langsung di barisnya. {"{{TIMESTAMP}}"} diisi server saat Kirim dengan format yyyy-MM-ddTHH:mm:ss+07:00. X-TIMESTAMP yang formatnya salah ikut diganti ke waktu tersebut.</p>
-        </>}
-        {builderTab === "Authorization" && <div className="workspace-auth">
-          <label className="form-field"><span>Jenis</span><select aria-label="Jenis otorisasi" value={draft.auth.type} onChange={event => setDraft({ ...draft, auth: { ...draft.auth, type: event.target.value as Draft["auth"]["type"] } })}><option value="none">No Auth</option><option value="basic">Basic Auth</option><option value="bearer">Bearer Token</option><option value="apikey">API Key</option><option value="custom">Custom header</option></select></label>
-          {draft.auth.type === "basic" && <div className="form-grid"><label className="form-field"><span>Username</span><input value={draft.auth.username} onChange={event => setDraft({ ...draft, auth: { ...draft.auth, username: event.target.value } })} /></label><label className="form-field"><span>Password</span><input type="password" autoComplete="off" value={draft.auth.password} onChange={event => setDraft({ ...draft, auth: { ...draft.auth, password: event.target.value } })} placeholder="Manual atau {{CLIENT_SECRET}}" /></label></div>}
-          {draft.auth.type === "bearer" && <label className="form-field"><span>Bearer token</span><input type="password" autoComplete="off" value={draft.auth.token} onChange={event => setDraft({ ...draft, auth: { ...draft.auth, token: event.target.value } })} placeholder="Tempel token, atau {{ACCESS_TOKEN}}" /></label>}
-          {draft.auth.type === "apikey" && <div className="form-grid"><label className="form-field"><span>API key</span><input type="password" autoComplete="off" value={draft.auth.token} onChange={event => setDraft({ ...draft, auth: { ...draft.auth, token: event.target.value } })} placeholder="Manual atau {{API_KEY}}" /></label><label className="form-field"><span>Nama header atau query</span><input value={draft.auth.header} onChange={event => setDraft({ ...draft, auth: { ...draft.auth, header: event.target.value } })} /></label><label className="form-field"><span>Lokasi</span><select aria-label="Lokasi API key" value={draft.auth.in} onChange={event => setDraft({ ...draft, auth: { ...draft.auth, in: event.target.value as "header" | "query" } })}><option value="header">Header</option><option value="query">Query</option></select></label></div>}
-          {draft.auth.type === "custom" && <ApiKeyValueEditor rows={draft.auth.headers} onChange={headers => setDraft({ ...draft, auth: { ...draft.auth, headers } })} keyLabel="Header auth" secret />}
-          <div className="workspace-signature">
-            <h3>Tanda tangan</h3>
-            <p className="helper">Opsional, per endpoint. HMAC dihitung di server. Nilai rahasia tidak ditulis ke history.</p>
-            <div className="form-grid">
-              <label className="form-field"><span>Algoritma</span><select aria-label="Algoritma tanda tangan" value={draft.signature.algorithm} onChange={event => setDraft({ ...draft, signature: { ...draft.signature, algorithm: event.target.value as Signature["algorithm"] } })}><option value="none">Tidak ada</option><option value="hmac-sha256">HMAC-SHA256</option><option value="hmac-sha512">HMAC-SHA512</option><option value="manual">Nilai manual</option></select></label>
-              <label className="form-field"><span>Nama header</span><input value={draft.signature.header} onChange={event => setDraft({ ...draft, signature: { ...draft.signature, header: event.target.value } })} /></label>
-              {draft.signature.algorithm !== "none" && <label className="form-field"><span>{draft.signature.algorithm === "manual" ? "Nilai tanda tangan" : "Secret"}</span><input type="password" autoComplete="off" value={draft.signature.secret} onChange={event => setDraft({ ...draft, signature: { ...draft.signature, secret: event.target.value } })} placeholder="Manual atau {{CLIENT_SECRET}}" /></label>}
-              {draft.signature.algorithm !== "none" && draft.signature.algorithm !== "manual" && <label className="form-field"><span>String yang ditandatangani</span><input value={draft.signature.payload} onChange={event => setDraft({ ...draft, signature: { ...draft.signature, payload: event.target.value } })} placeholder="Kosongkan untuk memakai body request" /></label>}
-            </div>
-          </div>
-          <p className="helper">Setiap endpoint boleh memakai autentikasi berbeda. Token dan key bisa diketik langsung. Tidak ada login OAuth atau portal autentikasi Bank SUMUT.</p>
-        </div>}
-        {builderTab === "Body" && <div className="form-grid">
-          <label className="form-field"><span>Jenis body</span><select aria-label="Jenis body" value={draft.bodyMode} onChange={event => setDraft({ ...draft, bodyMode: event.target.value as Draft["bodyMode"] })}><option value="none">Tidak ada</option><option value="json">JSON</option><option value="raw">Raw text</option><option value="form">Form</option><option value="urlencoded">URL encoded</option></select></label>
-          {(draft.bodyMode === "json" || draft.bodyMode === "raw") && <label className="form-field"><span>Body</span><textarea value={draft.body} onChange={event => setDraft({ ...draft, body: event.target.value })} rows={8} /></label>}
-          {(draft.bodyMode === "form" || draft.bodyMode === "urlencoded") && <div className="wide"><ApiKeyValueEditor rows={(() => { try { return JSON.parse(draft.body || "[]") as Pair[]; } catch { return []; } })()} onChange={rows => setDraft({ ...draft, body: JSON.stringify(rows) })} keyLabel="Field" emptyText="Belum ada field body." addLabel="Tambah field" /></div>}
-          <label className="form-field"><span>Expected HTTP</span><input value={draft.expectedHttpStatus} onChange={event => setDraft({ ...draft, expectedHttpStatus: event.target.value })} inputMode="numeric" /></label>
-          <label className="form-field"><span>Expected response code</span><input value={draft.expectedResponseCode} onChange={event => setDraft({ ...draft, expectedResponseCode: event.target.value })} placeholder="2000000" /></label>
-          <label className="form-field"><span>Ambang waktu (ms)</span><input value={draft.maxDurationMs} onChange={event => setDraft({ ...draft, maxDurationMs: event.target.value })} inputMode="numeric" /></label>
-        </div>}
+        {!selected.active && <p className="form-error" role="status">Service sudah ditetapkan ke akun ini, tetapi belum dapat dijalankan sampai Admin mengaktifkannya.</p>}
+        {!!selected.parameters.length && <div className="service-fields">{selected.parameters.map(param => <label key={`${param.in}-${param.name}`} className="form-field"><span>{param.name}{param.required ? " *" : ""} <small>{param.in}</small></span><input aria-label={param.name} value={param.editable ? params[param.name] ?? "" : param.defaultValue} disabled={!param.editable} onChange={event => setParams({ ...params, [param.name]: event.target.value })} /></label>)}</div>}
+        {!!selected.headers.length && <div className="service-fields">{selected.headers.map(header => <label key={header.name} className="form-field"><span>{header.name}{header.required ? " *" : ""}</span><input aria-label={header.name} value={header.editable ? headers[header.name] ?? "" : header.value} disabled={!header.editable} onChange={event => setHeaders({ ...headers, [header.name]: event.target.value })} /></label>)}</div>}
+        {selected.body.mode !== "none" && <label className="form-field"><span>Body{selected.body.editable && selected.body.requiredFields.length ? " *" : ""}</span><textarea className="json-editor" spellCheck={false} value={selected.body.editable ? body : selected.body.template} disabled={!selected.body.editable} onChange={event => setBody(event.target.value)} /></label>}
+        {!!selected.scripts.length && <p className="helper">{selected.scripts.map(script => `${script.fn} → ${script.header}`).join(" · ")}</p>}
         <h3>Response</h3>
-        {sending && <p className="helper" role="status">Request sedang diproses di server.</p>}
+        {sending && <div className="api-request-running" role="status"><span className="loading-spinner" /><div><strong>Menghubungi server tujuan</strong><small>Menunggu DNS, koneksi TCP/TLS, dan response HTTP.</small></div></div>}
         {result && <>
-          <div className="response-summary"><div><span>HTTP</span><strong>{result.httpStatus ?? "—"}</strong></div><div><span>Waktu</span><strong>{result.durationMs} ms</strong></div><div><span>Ukuran</span><strong>{result.responseBytes} B</strong></div><div><span>Validasi</span><strong>{result.validation}</strong></div></div>
-          <p className="helper">{result.statusText}</p>
-          <div className="tabs">{(["Pretty", "Raw", "Preview", "Headers", "Test Results"] as const).map(tab => <button key={tab} type="button" className={responseTab === tab ? "active" : ""} onClick={() => setResponseTab(tab)}>{tab}</button>)}</div>
-          {responseTab === "Pretty" && <Pretty text={result.body} />}
+          <div className={`response-summary ${result.transportError ? "has-error" : result.validation === "passed" ? "has-success" : ""}`}><div><span>HTTP</span><strong>{result.httpStatus ?? "—"}</strong></div><div><span>Response code</span><strong>{result.responseCode ?? "—"}</strong></div><div><span>Waktu</span><strong>{result.durationMs} ms</strong></div><div><span>Ukuran</span><strong>{result.responseBytes} B</strong></div></div>
+          <ApiRequestDiagnostics data={{ historyId: result.historyId, endpoint: result.endpoint, durationMs: result.durationMs, httpStatus: result.httpStatus, validation: result.validation, transportError: result.transportError, diagnostics: result.diagnostics }} />
+          <div className="tabs">{(["Pretty", "Raw", "Headers", "Validasi"] as const).map(item => <button key={item} type="button" className={responseTab === item ? "active" : ""} onClick={() => setResponseTab(item)}>{item}</button>)}</div>
+          {responseTab === "Pretty" && <ResponseBody text={result.body} />}
           {responseTab === "Raw" && <pre className="snippet-code workspace-response-body">{result.body || "Tidak ada body."}</pre>}
-          {responseTab === "Preview" && <p className="helper">Preview HTML asing tidak dijalankan. Gunakan Pretty untuk JSON atau Raw untuk teks.</p>}
           {responseTab === "Headers" && <pre className="snippet-code workspace-response-body">{JSON.stringify(result.headers, null, 2)}</pre>}
-          {responseTab === "Test Results" && result.checks.map(check => <div key={check.name} className={`workspace-check ${check.status}`}><strong>{check.status}</strong><span>{check.name}: {check.detail}</span></div>)}
+          {responseTab === "Validasi" && result.checks.map(check => <div key={check.name} className={`workspace-check ${check.status}`}><strong>{check.status}</strong><span>{check.name}: {check.detail}</span></div>)}
         </>}
-        {!result && !sending && <p className="helper">Response aktual muncul setelah Kirim. Tidak ada data contoh.</p>}
+        {!result && !sending && <p className="helper">Response muncul setelah Kirim.</p>}
       </>}
-      {centerTab === "History" && <div>
-        <div className="section-header"><div><h3>History Testing</h3><p>{historyView.total} hasil API Workspace pada periode terpilih. Data yang sama muncul di Dashboard.</p></div><HistoryToolbar query={historySearch} onQuery={value => { setHistorySearch(value); setHistoryOffset(0); }} placeholder="Cari API, endpoint, environment, atau pelaksana..." /></div>
-        <HistoryFilter value={historyRange} onChange={range => { setHistoryRange(range); setHistoryOffset(0); }} filters={historyFilters} onFiltersChange={filters => { setHistoryFilters(filters); setHistoryOffset(0); }} isAdmin={viewAll} pageSize={historyPageSize} pageSizeBusy={historyView.loading} onPageSizeChange={size => { setHistoryPageSize(size); setHistoryOffset(0); }} statusOptions={[{ value: "PASSED", label: "PASSED" }, { value: "FAILED", label: "FAILED" }, { value: "COMPLETED", label: "COMPLETED" }, { value: "AUTOMATION_ERROR", label: "AUTOMATION_ERROR" }]}>
-          <label className="hf-mode"><span>User API Workspace</span><select aria-label="Filter User API Workspace" value={historyFilters.workspaceUserId ?? ""} onChange={event => { setHistoryFilters(current => ({ ...current, workspaceUserId: event.target.value || undefined })); setHistoryOffset(0); }}><option value="">Semua user</option>{workspaceUsers.map(item => <option key={item.id} value={item.id}>{item.name} · {item.username}</option>)}</select></label>
-        </HistoryFilter>
+      {tab === "History" && <div>
+        <div className="section-header"><div><h3>History</h3><p>{historyView.total} hasil</p></div><HistoryToolbar query={historySearch} onQuery={value => { setHistorySearch(value); setHistoryOffset(0); }} placeholder="Cari service atau endpoint" /></div>
+        <HistoryFilter value={historyRange} onChange={range => { setHistoryRange(range); setHistoryOffset(0); }} filters={historyFilters} onFiltersChange={filters => { setHistoryFilters(filters); setHistoryOffset(0); }} isAdmin={can(state.user, "history", "view_all")} pageSize={historyPageSize} pageSizeBusy={historyView.loading} onPageSizeChange={size => { setHistoryPageSize(size); setHistoryOffset(0); }} statusOptions={[{ value: "PASSED", label: "PASSED" }, { value: "FAILED", label: "FAILED" }, { value: "COMPLETED", label: "COMPLETED" }, { value: "AUTOMATION_ERROR", label: "AUTOMATION_ERROR" }]} />
         {historyView.error && <p role="alert" className="field-error">{historyView.error}</p>}
-        <div className="inline-actions"><IconButton action="refresh" disabled={historyView.loading} onClick={() => historyView.refresh()} label={historyView.loading ? "Memuat" : "Refresh history"} /><button type="button" className="secondary-button" disabled={!historyView.runs.length} onClick={() => { const file = new Blob([JSON.stringify(historyView.runs, null, 2)], { type: "application/json" }); const url = URL.createObjectURL(file); const link = document.createElement("a"); link.href = url; link.download = "api-workspace-history.json"; link.click(); URL.revokeObjectURL(url); }}>Unduh JSON</button></div>
-        <div className="table-wrap" aria-busy={historyView.loading}><table><thead><tr><th>Waktu</th><th>Pelaksana</th><th>API</th><th>HTTP</th><th>Validasi</th><th>Aksi</th></tr></thead><tbody>
-          {historyView.runs.map(run => { const { context } = runContext(run); const actor = operatorLabel(run); return <tr key={run.id}><td>{new Date(run.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}</td><td><strong>{String(context.workspaceUser || "User dihapus")}</strong>{viewAll && <span className="cell-caption">Akun AutoSNAP: {actor.text}</span>}</td><td>{String(context.method || "")} {String(context.service || "—")}<span className="cell-caption">{String(context.endpoint || run.notes || "—")}</span></td><td>{run.http_status ?? "—"}<span className="cell-caption">{run.duration_ms ?? 0} ms</span></td><td><span className={`status-badge ${run.status.toLowerCase()}`}>{run.status}</span></td><td><div className="inline-actions"><IconButton action="detail" onClick={() => openHistory(run)} /><button type="button" className="secondary-button" onClick={() => replayHistory(run)}>Ulangi</button></div></td></tr>; })}
-        </tbody></table>{!historyView.runs.length && <p className="empty-note">{historyView.loading ? "Memuat history…" : "Belum ada history yang cocok."}</p>}</div>
+        <div className="table-wrap" aria-busy={historyView.loading}><table><thead><tr><th>Waktu</th><th>Service</th><th>HTTP</th><th>Hasil</th><th>Aksi</th></tr></thead><tbody>
+          {historyView.runs.map(run => { const context = runContext(run); const transport = runTransportError(run); return <tr key={run.id} className={transport ? "history-error-row" : ""}><td>{new Date(run.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}<span className="cell-caption">{operatorLabel(run).text}</span></td><td>{String(context.method || "")} {String(context.service || "—")}<span className="cell-caption">{String(context.endpoint || "—")}</span></td><td>{run.http_status ?? "—"}<span className="cell-caption">{run.duration_ms ?? 0} ms</span></td><td><span className={`status-badge ${run.status.toLowerCase()}`}>{run.status}</span>{transport && <span className="cell-caption history-transport-error">{transport.code ? `${transport.code} · ` : ""}{transport.text}</span>}</td><td><IconButton action="detail" label={`Detail testing ${String(context.service || run.id)}`} onClick={() => setSelectedRun(run)} /></td></tr>; })}
+        </tbody></table>{!historyView.runs.length && <p className="empty-note">{historyView.loading ? "Memuat…" : "Belum ada history."}</p>}</div>
         <HistoryPager offset={historyOffset} pageSize={historyPageSize} total={historyView.total} loading={historyView.loading} onOffset={setHistoryOffset} />
       </div>}
     </section>
-
-    <section className="card workspace-panel" aria-label="Dokumentasi API">
-      <div className="section-header"><div><h2>Dokumentasi</h2><p>Kontrak yang dipilih dipakai untuk mengisi request dan memeriksa body serta response.</p></div><IconButton action="add" tone="primary" label="Impor spesifikasi" onClick={() => setSpecOpen(true)} /></div>
-      <label className="form-field"><span>Spesifikasi</span><select aria-label="Spesifikasi" value={selectedSpec} onChange={event => void openSpec(event.target.value)}><option value="">Pilih spesifikasi</option>{specs.map(item => <option key={item.id} value={item.id}>{item.name} · {item.version} · {item.format}</option>)}</select></label>
-      <label className="form-field"><span>Endpoint</span><select aria-label="Endpoint spesifikasi" value={selectedOperation} onChange={event => setSelectedOperation(event.target.value)} disabled={!operations.length}><option value="">{operations.length ? "Tidak ditautkan" : "Belum ada endpoint"}</option>{operations.map(item => <option key={item.id} value={item.id}>{item.method} {item.path}</option>)}</select></label>
-      {detail ? <div className="detail-summary"><dl>
-        <dt>Deskripsi</dt><dd>{String(detail.description || detail.summary || "—")}</dd>
-        <dt>Method</dt><dd>{String(detail.method)}</dd>
-        <dt>Expected HTTP</dt><dd>{String(detail.expectedHttpStatus ?? "—")}</dd>
-        <dt>Expected response code</dt><dd>{String(detail.expectedResponseCode ?? "—")}</dd>
-        <dt>Parameter</dt><dd>{Array.isArray(detail.parameters) && detail.parameters.length ? <div className="doc-parameters">{detail.parameters.map((item, index) => object(item) ? <div key={`${String(item.name)}-${index}`}><code>{String(item.name)}</code><span>{String(item.in)} · {item.required ? "wajib" : "opsional"}</span></div> : null)}</div> : "Tidak ada."}</dd>
-        <dt>Request schema</dt><dd><pre className="snippet-code">{JSON.stringify(detail.requestSchema ?? null, null, 2)}</pre></dd>
-        <dt>Response schema</dt><dd><pre className="snippet-code">{JSON.stringify(detail.responseSchema ?? null, null, 2)}</pre></dd>
-      </dl><p className="helper">Endpoint yang dipilih di daftar ini yang diperiksa saat Kirim, termasuk sebelum request disimpan.</p></div> : <p className="helper">{specs.find(item => item.id === selectedSpec)?.format === "pdf" ? "PDF ini tidak berisi endpoint. Buka file untuk membaca dokumentasinya." : "Pilih endpoint untuk melihat schema, field, dan status yang diharapkan."}</p>}
-      {operation && <button type="button" className="primary-button" onClick={applyOperation}>Terapkan ke request</button>}
-      {specs.find(item => item.id === selectedSpec)?.format === "pdf" && <button type="button" className="secondary-button" onClick={() => void api("workspaceSpecPdf", { id: selectedSpec }).then(data => { const bytes = Uint8Array.from(atob(String(data.dataBase64 ?? "")), char => char.charCodeAt(0)); const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })); window.open(url, "_blank", "noopener"); }).catch(error => setError((error as Error).message))}>Buka PDF</button>}
-      {selectedSpec && <button type="button" className="secondary-button danger-action" onClick={() => { if (!window.confirm("Hapus spesifikasi ini? Request yang tertaut tidak ikut terhapus.")) return; void api("workspaceDeleteSpec", { id: selectedSpec }).then(async () => { setSelectedSpec(""); setSelectedOperation(""); setOperations([]); await load(); setNotice("Spesifikasi dihapus."); }).catch(error => setError((error as Error).message)); }}>Hapus spesifikasi</button>}
-    </section>
-
-    <ApiWorkspaceEnvironmentModal open={envOpen} api={api} environments={environments} selectedId={environmentId} isAdmin={isAdmin} onSelect={setEnvironmentId} onReload={load} onClose={() => setEnvOpen(false)} setError={setError} setNotice={setNotice} />
-    <ApiWorkspaceImportModal open={postmanOpen} api={api} onClose={() => setPostmanOpen(false)} setError={setError} onImported={async result => { await load(); if (result.collectionId) { setCollectionId(String(result.collectionId)); newRequest(); } if (result.environmentId) setEnvironmentId(String(result.environmentId)); setNotice("File Postman berhasil diimpor."); }} />
-    <AppModal open={collectionOpen} title={collectionId ? "Edit collection" : "Collection baru"} description="Collection mengelompokkan request berdasarkan layanan atau skenario pengujian." onClose={() => setCollectionOpen(false)} size="md" footer={<><button type="button" className="secondary-button" onClick={() => setCollectionOpen(false)}>Batal</button>{collectionId && <button type="button" className="danger-button" onClick={() => { if (!window.confirm(`Hapus collection ${collectionName} beserta semua request di dalamnya?`)) return; void api("workspaceDeleteCollection", { id: collectionId }).then(async () => { setCollectionId(""); setCollectionName(""); setCollectionDescription(""); newRequest(); setCollectionOpen(false); await load(); setNotice("Collection dihapus."); }).catch(error => setError((error as Error).message)); }}>Hapus</button>}<button type="button" className="primary-button" disabled={!collectionName.trim()} onClick={() => void saveCollection()}>{collectionId ? "Simpan perubahan" : "Buat collection"}</button></>}>
-      <label className="form-field"><span>Nama collection</span><input autoFocus value={collectionName} maxLength={120} placeholder="Contoh: Balance Inquiry" onChange={event => setCollectionName(event.target.value)} /></label>
-      <label className="form-field"><span>Deskripsi</span><textarea value={collectionDescription} maxLength={2000} rows={4} placeholder="Jelaskan tujuan dan cakupan collection" onChange={event => setCollectionDescription(event.target.value)} /></label>
+    <AppModal open={docsOpen && !!selected} title={selected?.name ?? "Dokumentasi service"} description="Spesifikasi request" onClose={() => setDocsOpen(false)} size="xl">
+      {selected && <ApiServiceDocumentation service={selected} />}
     </AppModal>
-
-    <AppModal open={specOpen} title="Impor spesifikasi" description="OpenAPI menghasilkan daftar endpoint dan schema untuk validasi response. PDF disimpan sebagai referensi dan tidak ditebak isinya." onClose={() => setSpecOpen(false)} footer={<><button type="button" className="secondary-button" onClick={() => setSpecOpen(false)}>Batal</button><button type="button" className="primary-button" onClick={() => void importSpec()}>Simpan</button></>}>
-        <label className="form-field"><span>Nama</span><input value={specName} onChange={event => setSpecName(event.target.value)} /></label>
-        <label className="form-field"><span>Format</span><select aria-label="Format spesifikasi" value={specFormat} onChange={event => setSpecFormat(event.target.value)}><option value="openapi-json">OpenAPI JSON</option><option value="openapi-yaml">OpenAPI YAML</option><option value="manual">Manual</option><option value="pdf">PDF</option></select></label>
-        {specFormat === "pdf" ? <label className="form-field"><span>File PDF</span><input type="file" accept="application/pdf" onChange={event => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 120000) { setError("PDF maksimal 120 KB."); return; } const reader = new FileReader(); reader.onload = () => setSpecText(String(reader.result ?? "")); reader.readAsDataURL(file); }} /></label> : <label className="form-field"><span>{specFormat === "manual" ? "Request schema, lalu ---, lalu response schema" : "Dokumen"}</span><textarea value={specText} onChange={event => setSpecText(event.target.value)} rows={10} /></label>}
+    <AppModal open={!!selectedRun} title="Detail diagnosis" description={selectedRun ? `${String(runContext(selectedRun).method || "")} ${String(runContext(selectedRun).service || selectedRun.notes)}` : undefined} onClose={() => setSelectedRun(null)} size="xl" footer={<button type="button" className="primary-button" onClick={() => setSelectedRun(null)}>Selesai</button>}>
+      {selectedRun && <><ApiRequestDiagnostics data={diagnosticFromRun(selectedRun)} /><details className="json-fold"><summary>Response tersimpan</summary><pre className="snippet-code">{JSON.stringify(selectedRun.response, null, 2)}</pre></details></>}
     </AppModal>
   </div>;
+}
+
+function ResponseBody({ text }: { text: string }) {
+  let pretty = text;
+  try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch { pretty = text; }
+  return <pre className="snippet-code workspace-response-body">{pretty || "Tidak ada body."}</pre>;
 }

@@ -101,18 +101,12 @@ export async function readHistory(db:DatabaseService,viewerInput:string|HistoryV
     params.push(endpointId);
     where+=` AND r.endpoint_id=$${params.length}`;
   }
-  const workspaceUserId=String(input.workspaceUserId??"").trim();
-  if(workspaceUserId){
-    if(workspaceUserId.length>80)throw {status:400,error:"Filter User API Workspace tidak valid."};
-    params.push(workspaceUserId);
-    where+=` AND r.request_json->'context'->>'workspaceUserId'=$${params.length}`;
-  }
 
   const search=String(input.search??"").trim();
   if(search.length>120)throw {status:400,error:"Pencarian maksimal 120 karakter."};
   if(search){
     params.push(`%${escapeLike(search)}%`);
-    where+=` AND concat_ws(' ',r.status,r.response_code,r.notes,r.request_json->>'activityName',r.request_json->'context'->>'service',r.request_json->'service'->>'name',r.request_json->'context'->>'environment',r.request_json->'provider'->>'name',r.request_json->'context'->>'endpoint',r.request_json->'context'->>'method',r.request_json->'context'->>'workspaceUser',COALESCE(r.request_json->'operator'->>'name',u.name),COALESCE(r.request_json->'operator'->>'username',u.username)) ILIKE $${params.length}`;
+    where+=` AND concat_ws(' ',r.status,r.response_code,r.notes,r.request_json->>'activityName',r.request_json->'context'->>'service',r.request_json->'service'->>'name',r.request_json->'context'->>'environment',r.request_json->'provider'->>'name',r.request_json->'context'->>'endpoint',r.request_json->'context'->>'method',COALESCE(r.request_json->'operator'->>'name',u.name),COALESCE(r.request_json->'operator'->>'username',u.username)) ILIKE $${params.length}`;
   }
 
   const from=`FROM autosnap_runs r LEFT JOIN autosnap_users u ON u.id=r.operator_id WHERE ${where}`;

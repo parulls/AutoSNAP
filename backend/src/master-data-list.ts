@@ -2,7 +2,7 @@ import type { DatabaseService, RecordRow } from "./database.service";
 import { can } from "./privileges";
 import { secretFields } from "./security";
 
-export type MasterListKind = "snap_user" | "api_workspace_user" | "dev_site" | "endpoint" | "sim_provider" | "sim_service" | "service";
+export type MasterListKind = "snap_user" | "dev_site" | "endpoint" | "sim_provider" | "sim_service" | "service";
 
 type Viewer = { id: string; role: string; privileges?: unknown };
 
@@ -35,7 +35,7 @@ function assertAccess(viewer: Viewer, kind: MasterListKind) {
 /** Server-side Master Data list with search, filter, and pagination. */
 export async function listMasterData(db: DatabaseService, viewer: Viewer, input: Record<string, unknown>) {
   const kind = String(input.kind ?? "") as MasterListKind;
-  if (!["snap_user", "api_workspace_user", "dev_site", "endpoint", "sim_provider", "sim_service", "service"].includes(kind)) throw { status: 400, error: "Jenis Master Data tidak valid." };
+  if (!["snap_user", "dev_site", "endpoint", "sim_provider", "sim_service", "service"].includes(kind)) throw { status: 400, error: "Jenis Master Data tidak valid." };
   assertAccess(viewer, kind);
 
   const page = Math.max(1, Number(input.page) || 1);

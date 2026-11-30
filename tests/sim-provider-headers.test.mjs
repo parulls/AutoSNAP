@@ -100,21 +100,11 @@ test("sim_provider save requires CHANNEL-ID, X-DEVICE-ID, and valid X-PARTNER-ID
   });
 });
 
-test("User API Workspace keeps name, username, and email only", async () => {
+test("User API Workspace is no longer a Master Data kind", async () => {
   await withController(async (call) => {
-    const created = await call("save", { kind: "api_workspace_user", name: "QA Integrasi", data: { username: "qa.integrasi", email: "QA@EXAMPLE.TEST", team: "Quality Assurance", description: "catatan", active: false } });
-    assert.equal(created.status, 200);
-
-    const listed = await call("listMasterData", { kind: "api_workspace_user", page: 1, pageSize: 20, search: "integrasi" });
-    assert.equal(listed.status, 200);
-    assert.equal(listed.body.total, 1);
-    assert.equal(listed.body.items[0].data.email, "qa@example.test");
-    assert.equal(listed.body.items[0].data.username, "qa.integrasi");
-    assert.equal(listed.body.items[0].data.team, undefined);
-    assert.equal(listed.body.items[0].data.description, undefined);
-    assert.equal(listed.body.items[0].data.active, undefined);
-
-    const duplicate = await call("save", { kind: "api_workspace_user", name: "QA Lain", data: { username: "QA.INTEGRASI" } });
-    assert.equal(duplicate.status, 409);
+    const created = await call("save", { kind: "api_workspace_user", name: "QA Integrasi", data: { username: "qa.integrasi", email: "qa@example.test" } });
+    assert.equal(created.status, 400);
+    const listed = await call("listMasterData", { kind: "api_workspace_user", page: 1, pageSize: 20 });
+    assert.equal(listed.status, 400);
   });
 });

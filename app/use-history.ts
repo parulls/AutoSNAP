@@ -26,7 +26,6 @@ export function useHistory(api:Api,range:HistoryRange,mode:string,search:string,
       if(filters.operatorSearch)payload.operatorSearch=filters.operatorSearch;
       if(filters.serviceId)payload.serviceId=filters.serviceId;
       if(filters.endpointId)payload.endpointId=filters.endpointId;
-      if(filters.workspaceUserId)payload.workspaceUserId=filters.workspaceUserId;
       void api("getHistory",payload).then(data=>{
         if(active)setResult({key,data:{...empty,...(data as unknown as HistoryData),byOperator:Array.isArray((data as {byOperator?:unknown}).byOperator)?(data as {byOperator:OperatorStat[]}).byOperator:[]},error:""});
       }).catch(error=>{if(active)setResult({key,data:empty,error:(error as Error).message});});

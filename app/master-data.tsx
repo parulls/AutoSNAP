@@ -13,9 +13,10 @@ import UiIcon from "./ui-icon";
 import IconButton from "./icon-button";
 import DataTable from "./data-table";
 import PaginationBar, { PageSizeSelect } from "./pagination-bar";
+import ApiServiceManager from "./api-service-manager";
 
-type Kind = "snap_user" | "api_workspace_user" | "dev_site" | "endpoint" | "sim_provider";
-const labels: Record<Kind, string> = { snap_user: "User SNAP", api_workspace_user: "User API Workspace", dev_site: "Dev Site Client", endpoint: "Dev Site Endpoint", sim_provider: "Penyedia Client Simulator" };
+type Kind = "snap_user" | "dev_site" | "endpoint" | "sim_provider" | "api_service";
+const labels: Record<Kind, string> = { snap_user: "User SNAP", dev_site: "Dev Site Client", endpoint: "Dev Site Endpoint", sim_provider: "Penyedia Client Simulator", api_service: "Service API Workspace" };
 const value = (item: Item | undefined, key: string) => String(item?.data[key] ?? "");
 const asObject = (entry: unknown): entry is Record<string, unknown> => !!entry && typeof entry === "object" && !Array.isArray(entry);
 
@@ -104,6 +105,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   }
 
   useEffect(() => {
+    if (kind === "api_service") return;
     let active = true;
     const timer = window.setTimeout(() => {
       setListBusy(true);
@@ -210,10 +212,6 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
       setDraft({ name: item?.name ?? "", parentId: "", data });
       return;
     }
-    if (kind === "api_workspace_user") {
-      setDraft(item ? { name: item.name, parentId: "", data: { username: value(item, "username"), email: value(item, "email") } } : { name: "", parentId: "", data: { username: "", email: "" } });
-      return;
-    }
     setDraft(item ? { name: item.name, parentId: item.parentId ?? "", data: { ...item.data, email: value(item, "email") || value(item, "username"), password: "" } } : { name: "", parentId: "", data: { email: "", password: "" } });
   }
 
@@ -232,7 +230,6 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   function deleteMessage(item: Item) {
     if (item.kind === "endpoint") return `Hapus Dev Site Endpoint ${item.name} beserta konfigurasi layanan dan templatenya? History Testing tetap disimpan.`;
     if (item.kind === "sim_provider") return `Hapus penyedia ${item.name}? Hapus service turunannya terlebih dahulu.`;
-    if (item.kind === "api_workspace_user") return `Hapus User API Workspace ${item.name}? History Testing tetap menyimpan identitas saat request dijalankan.`;
     if (item.kind === "service" || item.kind === "sim_service") return `Hapus API Service ${item.name}? History Testing tetap disimpan.`;
     return `Hapus ${item.name}?`;
   }
@@ -315,6 +312,8 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
     </div>
     {importing && <DocumentationImport nested={!!detailSite} users={users} endpoint={importing.endpoint} service={importing.service} api={api} reload={async () => { await reload(); await loadList(); }} onClose={() => setImporting(null)} linkEnvironmentId={detailSite?.id} />}
     <div className="tabs" role="tablist">{(Object.keys(labels) as Kind[]).map((key) => <button key={key} role="tab" aria-selected={kind === key} className={kind === key ? "active" : ""} onClick={() => { setKind(key); setEditing(null); setConnection(null); setServiceEditor(null); setDetailSiteId(""); setDetailProviderId(""); setSearch(""); setPage(1); }}>{labels[key]}</button>)}</div>
+    {kind === "api_service" && <ApiServiceManager api={api} setError={setError} setNotice={setNotice} />}
+    {kind !== "api_service" && <>
     {kind === "dev_site" && !users.length && <p className="helper">Tambahkan User SNAP sebelum membuat Dev Site Client.</p>}
 
     {detailSite && kind === "dev_site" && (
@@ -379,7 +378,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
         const linkedSim = state.records.filter((x) => x.kind === "sim_service" && x.parentId === item.id);
         return <tr key={item.id}>
           <td><strong>{item.name}</strong>{incomplete && <span className="cell-caption">Belum dilengkapi</span>}</td>
-          <td className="detail-cell">{kind === "snap_user" ? (value(item, "email") || "—") : kind === "api_workspace_user" ? <>{value(item, "username")}<span className="cell-caption">{value(item, "email") || "Tanpa email"}</span></> : kind === "dev_site" ? <>{incomplete ? "Pilih Lengkapi untuk menghubungkan User SNAP" : users.find((x) => x.id === value(item, "defaultUserId"))?.name ?? "—"}<span className="cell-caption">{[incomplete ? "Client tersimpan" : "ASPI Sandbox", fieldOf(siteClient, "channelId") && `CHANNEL-ID ${fieldOf(siteClient, "channelId")}`, fieldOf(siteClient, "deviceId") && `X-DEVICE-ID ${fieldOf(siteClient, "deviceId")}`].filter(Boolean).join(" · ")}</span></> : kind === "sim_provider" ? <>{value(item, "baseUrl") || "—"}<span className="cell-caption">{[value(item, "channelId") && `CHANNEL-ID ${value(item, "channelId")}`, value(item, "deviceId") && `X-DEVICE-ID ${value(item, "deviceId")}`, value(item, "partnerId") && `X-PARTNER-ID ${value(item, "partnerId")}`].filter(Boolean).join(" · ") || "Header identitas belum diisi"}</span><span className="cell-caption">AT {String(item.data.signatureAccessTokenMode ?? "FUNCTION")} · SVC {String(item.data.signatureServiceMode ?? "FUNCTION")} · {linkedSim.length} service</span></> : <>{[value(item, "method"), value(item, "path")].filter(Boolean).join(" ") || "—"}<span className="cell-caption">{value(item, "portalUrl") || "URL Aplikasi Pengujian belum diisi"}</span><span className="cell-caption">{linkedServices.map((service) => service.name).join(" · ") || "Belum ada konfigurasi layanan"}</span></>}</td>
+          <td className="detail-cell">{kind === "snap_user" ? (value(item, "email") || "—") : kind === "dev_site" ? <>{incomplete ? "Pilih Lengkapi untuk menghubungkan User SNAP" : users.find((x) => x.id === value(item, "defaultUserId"))?.name ?? "—"}<span className="cell-caption">{[incomplete ? "Client tersimpan" : "ASPI Sandbox", fieldOf(siteClient, "channelId") && `CHANNEL-ID ${fieldOf(siteClient, "channelId")}`, fieldOf(siteClient, "deviceId") && `X-DEVICE-ID ${fieldOf(siteClient, "deviceId")}`].filter(Boolean).join(" · ")}</span></> : kind === "sim_provider" ? <>{value(item, "baseUrl") || "—"}<span className="cell-caption">{[value(item, "channelId") && `CHANNEL-ID ${value(item, "channelId")}`, value(item, "deviceId") && `X-DEVICE-ID ${value(item, "deviceId")}`, value(item, "partnerId") && `X-PARTNER-ID ${value(item, "partnerId")}`].filter(Boolean).join(" · ") || "Header identitas belum diisi"}</span><span className="cell-caption">AT {String(item.data.signatureAccessTokenMode ?? "FUNCTION")} · SVC {String(item.data.signatureServiceMode ?? "FUNCTION")} · {linkedSim.length} service</span></> : <>{[value(item, "method"), value(item, "path")].filter(Boolean).join(" ") || "—"}<span className="cell-caption">{value(item, "portalUrl") || "URL Aplikasi Pengujian belum diisi"}</span><span className="cell-caption">{linkedServices.map((service) => service.name).join(" · ") || "Belum ada konfigurasi layanan"}</span></>}</td>
           <td>{new Date(item.updatedAt).toLocaleDateString("id-ID")}</td>
           {canMutate && <td><div className="inline-actions">
             {kind === "dev_site" && !incomplete && <IconButton action="detail" disabled={busy} onClick={() => setDetailSiteId(item.id)} />}
@@ -399,8 +398,6 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
 
     {kind === "endpoint" && <p className="helper">Dev Site Endpoint terpisah dari Penyedia Client Simulator. Kelola API Service Dev Site juga dari Detail Dev Site Client.</p>}
     {kind === "sim_provider" && <p className="helper">Client Secret dan Private Key disimpan terenkripsi. Kelola API Service dari tombol Detail pada penyedia.</p>}
-    {kind === "api_workspace_user" && <p className="helper">Nama dan username dapat dipilih sebelum request API Workspace dikirim. Keduanya disalin ke History Testing dan tetap terbaca jika data user diubah atau dihapus.</p>}
-
     {pendingDelete && <div className={`modal-backdrop ${detailProvider || detailSite || editing || serviceEditor || connection ? "confirm" : "nested"}`} onClick={(event) => { if (event.target === event.currentTarget && !busy) setPendingDelete(null); }}><div className="card edit-modal modal-md" role="dialog" aria-modal="true" aria-labelledby="delete-title" onClick={(event) => event.stopPropagation()}>
       <div className="modal-header"><div><h2 id="delete-title">Konfirmasi Hapus</h2><p>{pendingDelete.name}</p></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={() => setPendingDelete(null)}><UiIcon name="close" /></button></div>
       <div className="modal-body"><p>{deleteMessage(pendingDelete)}</p></div>
@@ -414,10 +411,6 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
         <div className="form-grid">
           <label className="form-field"><span>Nama *</span><input required maxLength={120} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
           {kind === "snap_user" && <>{field("displayUsername", "Username User SNAP")}{field("email", "Email SNAP")}{field("password", "Password SNAP", false, true)}</>}
-          {kind === "api_workspace_user" && <>
-            {field("username", "Username *", false, false, 80)}
-            {field("email", "Email", false, false, 160)}
-          </>}
           {kind === "sim_provider" && <>
             {field("baseUrl", "Base URL (HTTPS) *")}
             {field("clientId", "Client ID *")}
@@ -493,5 +486,6 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
       <div className="modal-footer"><button type="button" className="secondary-button" onClick={() => setDiscardServiceOpen(false)}>Batal</button><button type="button" className="danger-button" onClick={discardService}>Konfirmasi</button></div>
     </div></div>}
     {connection && <ConnectionForm nested={!!detailSite} client={selectedClient} environment={selectedSite} user={owner} users={users} api={api} reload={async () => { await reload(); await loadList(); }} onClose={() => setConnection(null)} onSaved={() => { setConnection(null); setNotice("Dev Site Client disimpan."); }} />}
+    </>}
   </section>;
 }

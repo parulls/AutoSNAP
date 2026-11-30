@@ -27,6 +27,9 @@ export default function UserManagement({ state, api, reload, setError, setNotice
   const [listError, setListError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [listToken, setListToken] = useState(0);
+  const [serviceOptions, setServiceOptions] = useState<{ id: string; name: string; method: string; category: string; active: boolean }[]>([]);
+  const [serviceIds, setServiceIds] = useState<string[]>([]);
+  const [serviceAccessReady, setServiceAccessReady] = useState(false);
 
   const canManageUsers = can(state.user, "user_management");
   const canCreate = canManageUsers, canUpdate = canManageUsers, canDelete = canManageUsers;
@@ -86,6 +89,24 @@ export default function UserManagement({ state, api, reload, setError, setNotice
       role,
       privileges: user === "new" ? ["dashboard", "dev_site", "client_simulator"] : normalizePrivileges(user.privileges, role),
     });
+    setServiceIds([]);
+    setServiceAccessReady(false);
+    if (!canManageUsers) return;
+    void api("workspaceGrantState", { userId: user === "new" ? undefined : user.id }).then((data) => {
+      setServiceOptions(Array.isArray(data.services) ? data.services as { id: string; name: string; method: string; category: string; active: boolean }[] : []);
+      setServiceIds(Array.isArray(data.grantedIds) ? data.grantedIds as string[] : []);
+      setServiceAccessReady(true);
+    }).catch((error) => setModalError((error as Error).message));
+  }
+
+  function toggleService(id: string) {
+    setServiceIds((current) => {
+      if (current.includes(id)) return current.filter((item) => item !== id);
+      setForm((account) => account.privileges.includes("api_workspace")
+        ? account
+        : { ...account, privileges: [...account.privileges, "api_workspace"] });
+      return [...current, id];
+    });
   }
 
   function togglePrivilege(key: string) {
@@ -98,7 +119,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
   async function save(event: FormEvent) {
     event.preventDefault(); setBusy(true); setModalError(""); setError("");
     try {
-      await api(target === "new" ? "userCreate" : "userUpdate", { ...form, id: target && target !== "new" ? target.id : undefined });
+      await api(target === "new" ? "userCreate" : "userUpdate", { ...form, ...(serviceAccessReady ? { serviceIds } : {}), id: target && target !== "new" ? target.id : undefined });
       setTarget(null);
       setNotice(target === "new" ? (form.role === "admin" ? "Akun admin dibuat." : "Akun petugas dibuat.") : "Akun berhasil diperbarui.");
       await reload();
@@ -126,6 +147,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
   }
 
   const showPrivilegeEditor = canUpdate && form.role !== "admin" && (target === "new" || (target && target.id !== state.user?.id) || isAdmin);
+  const showServiceAccess = canUpdate && !!target && (target === "new" || target.id !== state.user?.id || isAdmin);
 
   return (
     <section className="card master-card">
@@ -269,11 +291,26 @@ export default function UserManagement({ state, api, reload, setError, setNotice
                     <div className="privilege-options">
                       {assignable.map((item) => (
                         <label key={item.key}>
-                          <input type="checkbox" checked={form.privileges.includes(item.key)} onChange={() => togglePrivilege(item.key)} />
+                          <input type="checkbox" checked={form.privileges.includes(item.key)} disabled={item.key === "api_workspace" && serviceIds.length > 0} onChange={() => togglePrivilege(item.key)} />
                           <span>{item.label}</span>
                         </label>
                       ))}
                     </div>
+                  </fieldset>
+                )}
+                {showServiceAccess && (
+                  <fieldset className="privilege-field wide">
+                    <legend>API Service Access</legend>
+                    <div className="privilege-options service-access-options">
+                      {serviceOptions.map((item) => (
+                        <label key={item.id}>
+                          <input type="checkbox" checked={serviceIds.includes(item.id)} onChange={() => toggleService(item.id)} />
+                          <span>{item.method} {item.name}{item.active ? "" : " · Nonaktif"}</span>
+                        </label>
+                      ))}
+                      {!serviceOptions.length && <span>Belum ada service.</span>}
+                    </div>
+                    {!!serviceIds.length && <p className="helper compact">Privilege API Workspace aktif otomatis selama service ditetapkan.</p>}
                   </fieldset>
                 )}
                 {target !== "new" && target.id === state.user?.id && (

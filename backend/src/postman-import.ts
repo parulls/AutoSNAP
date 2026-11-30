@@ -7,6 +7,10 @@ export type ImportedPostmanRequest = {
   name: string;
   description: string;
   folderPath: string;
+  /** Stored for controlled pattern recognition only. The script is never executed. */
+  preRequest: string;
+  /** Stored for controlled expectation extraction only. The script is never executed. */
+  testScript: string;
   draft: WorkspaceDraft;
 };
 
@@ -14,6 +18,8 @@ export type ImportedPostmanCollection = {
   kind: "collection";
   name: string;
   description: string;
+  preRequest: string;
+  testScript: string;
   requests: ImportedPostmanRequest[];
   variables: Array<{ key: string; value: string; sensitive: boolean }>;
   warnings: string[];
@@ -138,6 +144,18 @@ function variableRows(value: unknown) {
   });
 }
 
+function eventScript(value: unknown, listen: "prerequest" | "test") {
+  if (!Array.isArray(value)) return "";
+  const lines: string[] = [];
+  for (const event of value) {
+    if (!object(event) || event.listen !== listen || !object(event.script)) continue;
+    const exec = event.script.exec;
+    if (Array.isArray(exec)) lines.push(exec.map(String).join("\n"));
+    else if (typeof exec === "string") lines.push(exec);
+  }
+  return lines.join("\n").slice(0, 100_000);
+}
+
 function parseRequest(item: JsonObject, folders: string[], inheritedAuth: WorkspaceAuth, warnings: string[]): ImportedPostmanRequest | null {
   const request = typeof item.request === "string" ? { url: item.request } : object(item.request) ? item.request : null;
   if (!request) return null;
@@ -155,6 +173,8 @@ function parseRequest(item: JsonObject, folders: string[], inheritedAuth: Worksp
     name,
     description: descriptionOf(request.description ?? item.description),
     folderPath: folders.join(" / ").slice(0, 500),
+    preRequest: eventScript(item.event, "prerequest"),
+    testScript: eventScript(item.event, "test"),
     draft: {
       method,
       url: url.url,
@@ -210,6 +230,8 @@ export function parsePostman(source: string): ImportedPostmanDocument {
     kind: "collection",
     name: text(info.name, 120) || "Postman Collection",
     description: descriptionOf(info.description),
+    preRequest: eventScript(document.event, "prerequest"),
+    testScript: eventScript(document.event, "test"),
     requests,
     variables: variableRows(document.variable),
     warnings: warnings.slice(0, 30),
