@@ -6,10 +6,10 @@ import PasswordInput from "./password-input";
 import UiIcon from "./ui-icon";
 
 type Result=Record<string,unknown>;
-type Props={client?:Item;environment?:Item;user?:Item;users?:Item[];api:(action:string,payload:Result)=>Promise<Result>;reload:()=>Promise<void>;onSaved:(result:Result)=>void;onClose:()=>void};
+type Props={client?:Item;environment?:Item;user?:Item;users?:Item[];api:(action:string,payload:Result)=>Promise<Result>;reload:()=>Promise<void>;onSaved:(result:Result)=>void;onClose:()=>void;nested?:boolean};
 const value=(item:Item|undefined,key:string)=>String(item?.data[key]??"");
 
-export default function ConnectionForm({client,environment,user,users=[],api,reload,onSaved,onClose}:Props){
+export default function ConnectionForm({client,environment,user,users=[],api,reload,onSaved,onClose,nested=false}:Props){
   const [form,setForm]=useState(()=>({
     name:environment?.name??"",userId:user?.id||value(environment,"defaultUserId"),
     appName:client?.name??"",clientId:value(client,"clientId"),clientSecret:"",privateKey:"",
@@ -29,7 +29,7 @@ export default function ConnectionForm({client,environment,user,users=[],api,rel
       await reload();onSaved(result);
     }catch(e){setError((e as Error).message);}finally{setBusy(false);}
   }
-  return <div className="modal-backdrop"><form className="card edit-modal" onSubmit={save} aria-label="Dev Site Client" aria-modal="true" role="dialog">
+  return <div className={`modal-backdrop${nested?" nested":""}`}><form className="card edit-modal" onSubmit={save} aria-label="Dev Site Client" aria-modal="true" role="dialog">
     <div className="modal-header"><div><h2>{environment?"Edit":"Tambah"} Dev Site Client</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={onClose}><UiIcon name="close"/></button></div>
     <div className="modal-body">
       {error&&<div className="form-error" role="alert">{error}</div>}

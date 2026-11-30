@@ -8,6 +8,7 @@ import { operatorLabel, useHistory } from "./use-history";
 import { can } from "./privileges";
 import { clientSimulatorHistoryLabel } from "./client-simulator-name";
 import IconButton from "./icon-button";
+import { HistoryPager } from "./testing-shared";
 
 type Target =
   | "Dev Site Client"
@@ -264,15 +265,7 @@ export default function Dashboard({
           )}
         </div>
 
-        <div className="history-pagination">
-          <button type="button" className="secondary-button" disabled={!offset || history.loading} onClick={() => setOffset(Math.max(0, offset - 15))}>
-            Sebelumnya
-          </button>
-          <span>{history.total ? `${offset + 1}-${Math.min(offset + recent.length, history.total)} dari ${history.total}` : "0 hasil"}</span>
-          <button type="button" className="secondary-button" disabled={offset + 15 >= history.total || history.loading} onClick={() => setOffset(offset + 15)}>
-            Berikutnya
-          </button>
-        </div>
+        <HistoryPager offset={offset} pageSize={15} total={history.total} loading={history.loading || refreshing} onOffset={setOffset} />
       </section>
     </div>
   );

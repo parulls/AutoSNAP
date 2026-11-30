@@ -22,6 +22,7 @@ test("PDF activity correlation rejects old, unrelated and ambiguous rows",()=>{
   assert.equal(correlateActivity(new Set([activityId]),[activity],"/api/v1.0/balance-inquiry"),null);
   assert.equal(correlateActivity(new Set(),[activity],"/api/v1.0/access-token/b2b"),null);
   assert.equal(correlateActivity(new Set(),[activity,{...activity,activityId:"other"}],"/api/v1.0/balance-inquiry"),null);
+  assert.equal(correlateActivity(new Set(),[activity],"/api/v1.0/balance-inquiry",[],{startedAt:"2026-11-27T02:00:00.000Z",finishedAt:"2026-11-27T02:00:05.000Z"}),activity);
 });
 
 test("Generate QR MPM activity label matches path aliases without picking latest row",()=>{
@@ -85,6 +86,23 @@ test("ASPI html2pdf fingerprint matches across CreationDate; Chromium print reje
   validateAspiDownloadPdf(a);
   const chrome=Buffer.from("%PDF-1.7\n<< /Producer (Skia/PDF m124) /Creator (Chrome) >>\nbody\n%%EOF\n");
   assert.throws(()=>validateAspiDownloadPdf(chrome),/print\/render browser|bukan tombol Download/);
+});
+
+test("PDF batch keeps one PDF per hit API when step timestamps do not match the activity table",async()=>{
+  const paths=["/api/v1.0/utilities/signature-auth","/api/v1.0/access-token/b2b","/api/v1.0/utilities/signature-service","/api/v1.0/balance-inquiry"];
+  const names=["Signature Authentication","Access Token B2B","Signature Service","API Balance Inquiry"];
+  const rows=names.map((service,index)=>({...activity,service,activityId:`11111111-1111-4111-8111-11111111111${index}`,timestamp:"2026-11-17"}));
+  const operations=paths.map((path,index)=>({key:`op-${index}`,path,service:names[index],startedAt:"2026-11-27T02:00:00.000Z",finishedAt:"2026-11-27T02:00:08.000Z"}));
+  const activityNames=Object.fromEntries(operations.flatMap(op=>[[op.key,[op.service]],[op.path,[op.service]]]));
+  const results=await collectActivityPdfs({
+    before:[],paths,operations,activityNames,deadline:Date.now()+10000,
+    read:async()=>rows,
+    download:async()=>Buffer.from("%PDF-1.7\nASPI result\n%%EOF\n"),
+    report:async()=>{},
+  });
+  assert.equal(results.length,4);
+  assert.deepEqual(results.map(item=>item.activity.activityId),rows.map(row=>row.activityId));
+  assert.equal(results.filter(item=>item.pdf).length,4);
 });
 
 test("PDF batch shares one activity lookup, limits concurrency and preserves IDs on download failure",async()=>{

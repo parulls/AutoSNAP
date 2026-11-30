@@ -632,17 +632,43 @@ export async function downloadClientSimulatorActivityPdf(page: Page, activity: C
   }
 }
 
-export async function runClientSimulatorOnPage(page: Page, form: ClientSimulatorFormInput, beat?: () => void, report?: (stage: string, status: "running" | "completed" | "failed", detail?: string) => Promise<void> | void, signal?: AbortSignal): Promise<ClientSimulatorPortalResult> {
+export async function runClientSimulatorOnPage(page: Page, form: ClientSimulatorFormInput, beat?: () => void, report?: (stage: string, status: "running" | "completed" | "failed", detail?: string) => Promise<void> | void, signal?: AbortSignal, relogin?: () => Promise<void>): Promise<ClientSimulatorPortalResult> {
   const steps: Record<string, unknown>[] = [];
   const note = async (stage: string, status: "running" | "completed" | "failed", detail: string) => { await report?.(stage, status, detail); };
+  let relogins = 0;
+  const sessionGone = (error: unknown) => error instanceof ClientSimulatorPortalError && error.code === "ASPI_SESSION_EXPIRED";
+  const loginAgain = async (detail: string) => {
+    if (!relogin || relogins >= 2) return false;
+    relogins += 1;
+    await note("api_request", "running", detail);
+    await relogin();
+    await beat?.();
+    await note("api_request", "completed", "Login ulang portal ASPI berhasil. Pengujian dilanjutkan.");
+    return true;
+  };
+  const readActivities = async () => {
+    try {
+      return await readClientSimulatorActivities(page);
+    } catch (error) {
+      if (!sessionGone(error) || !await loginAgain("Sesi ASPI berakhir. Login ulang, pengujian dilanjutkan.")) throw error;
+      return await readClientSimulatorActivities(page);
+    }
+  };
   if (signal?.aborted) throw Error("Pengujian dibatalkan pengguna.");
   await beat?.();
   await note("api_request", "running", "Membuka Client Simulator Activity untuk daftar awal.");
-  const before = await readClientSimulatorActivities(page);
+  const before = await readActivities();
   steps.push({ stage: "activity_baseline", count: before.length });
   await note("api_request", "running", "Mengisi form Client Simulator ASPI.");
-  const response = await page.goto(CLIENT_SIMULATOR_FORM, { waitUntil: "domcontentloaded", timeout: 60000 });
-  const formUrl = new URL(page.url());
+  const openForm = async () => {
+    const opened = await page.goto(CLIENT_SIMULATOR_FORM, { waitUntil: "domcontentloaded", timeout: 60000 });
+    return { opened, formUrl: new URL(page.url()) };
+  };
+  let { opened: response, formUrl } = await openForm();
+  if (formUrl.pathname === "/sign-in" || /\/login/i.test(formUrl.pathname)) {
+    if (!await loginAgain("Sesi ASPI berakhir. Login ulang, pengujian dilanjutkan.")) throw Error("Form Client Simulator ASPI tidak terbuka.");
+    ({ opened: response, formUrl } = await openForm());
+  }
   if (formUrl.origin !== "https://apidevportal.aspi-indonesia.or.id" || formUrl.pathname !== "/client-simulator") {
     throw Error("Form Client Simulator ASPI tidak terbuka.");
   }
@@ -713,8 +739,12 @@ export async function runClientSimulatorOnPage(page: Page, form: ClientSimulator
     await note("save_result", "failed", message);
     return { httpStatus: displayed.httpStatus, httpSource, response: displayed.response, responseText: displayed.text, activity: null, pdf: null, pdfError: message, steps };
   }
-  await note("save_redirect", saved.state === "AUTH_EXPIRED" || saved.state === "REJECTED" ? "failed" : "completed", saveDiagnosis(saved));
-  if (saved.state === "AUTH_EXPIRED" || saved.state === "REJECTED") {
+  await note("save_redirect", saved.state === "REJECTED" ? "failed" : "completed", saved.state === "AUTH_EXPIRED" ? "Sesi ASPI berakhir saat menyimpan hasil. Login ulang, pencarian bukti dilanjutkan tanpa mengirim ulang." : saveDiagnosis(saved));
+  if (saved.state === "AUTH_EXPIRED") {
+    if (!await loginAgain("Sesi ASPI berakhir. Login ulang, pencarian bukti dilanjutkan tanpa mengirim ulang.")) {
+      return { httpStatus: displayed.httpStatus, httpSource, response: displayed.response, responseText: displayed.text, activity: null, pdf: null, pdfError: saveDiagnosis(saved), steps };
+    }
+  } else if (saved.state === "REJECTED") {
     return { httpStatus: displayed.httpStatus, httpSource, response: displayed.response, responseText: displayed.text, activity: null, pdf: null, pdfError: saveDiagnosis(saved), steps };
   }
   const baseline = new Set(before.map(row => row.activityId));
@@ -723,7 +753,7 @@ export async function runClientSimulatorOnPage(page: Page, form: ClientSimulator
   await note("activity_id", "running", saved.activityId ? `Mencari Activity ID ${saved.activityId}.` : "Mencari satu Activity ID resmi yang baru.");
   for (let attempt = 0; attempt < 4; attempt++) {
     if (signal?.aborted) throw Error("Pengujian dibatalkan pengguna.");
-    const rows = await readClientSimulatorActivities(page);
+    const rows = await readActivities();
     const matched = saved.activityId ? findActivityById(rows, saved.activityId) : findNewOfficialActivity(baseline, rows);
     steps.push({ stage: "activity_match", attempt, listed: rows.length, activityId: matched.ok ? matched.activity.activityId : null, code: matched.ok ? null : matched.code });
     if (matched.ok) { activity = matched.activity; break; }
@@ -749,9 +779,21 @@ export async function runClientSimulatorOnPage(page: Page, form: ClientSimulator
     steps.push({ stage: "pdf_download", activityId: activity.activityId, bytes: pdf.length });
     await note("pdf_download", "completed", `PDF resmi ASPI ${pdf.length} byte.`);
   } catch (error) {
-    pdfError = error instanceof Error ? error.message : "PDF Client Simulator gagal diunduh.";
+    if (sessionGone(error) && await loginAgain("Sesi ASPI berakhir. Login ulang, unduhan PDF dilanjutkan.")) {
+      try {
+        await readClientSimulatorActivities(page);
+        pdf = await downloadClientSimulatorActivityPdf(page, activity);
+        steps.push({ stage: "pdf_download", activityId: activity.activityId, bytes: pdf.length, relogin: true });
+        await note("pdf_download", "completed", `PDF resmi ASPI ${pdf.length} byte.`);
+        return { httpStatus: displayed.httpStatus, httpSource, response: displayed.response, responseText: displayed.text, activity, pdf, pdfError: null, steps };
+      } catch (retryError) {
+        pdfError = retryError instanceof Error ? retryError.message : "PDF Client Simulator gagal diunduh.";
+      }
+    } else {
+      pdfError = error instanceof Error ? error.message : "PDF Client Simulator gagal diunduh.";
+    }
     steps.push({ stage: "pdf_download", activityId: activity.activityId, error: pdfError });
-    await note("pdf_download", "failed", pdfError);
+    await note("pdf_download", "failed", pdfError ?? "PDF Client Simulator gagal diunduh.");
   }
   return { httpStatus: displayed.httpStatus, httpSource, response: displayed.response, responseText: displayed.text, activity, pdf, pdfError, steps };
 }

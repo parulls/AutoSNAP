@@ -1,57 +1,298 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import type { Api, Operator, State } from "./model";
 import PasswordInput from "./password-input";
 import { can, normalizePrivileges, privilegeOptions } from "./privileges";
 import UiIcon from "./ui-icon";
 import IconButton from "./icon-button";
+import DataTable from "./data-table";
+import PaginationBar, { PageSizeSelect } from "./pagination-bar";
 
-export default function UserManagement({state,api,reload,setError,setNotice}:{state:State;api:Api;reload:()=>Promise<void>;setError:(s:string)=>void;setNotice:(s:string)=>void}){
-  const [target,setTarget]=useState<Operator|"new"|null>(null),[busy,setBusy]=useState(false),[modalError,setModalError]=useState("");
-  const [form,setForm]=useState({username:"",email:"",password:"",currentPassword:"",role:"petugas",privileges:["dashboard","dev_site","client_simulator"] as string[]});
-  const canManageUsers=can(state.user,"user_management");
-  const canCreate=canManageUsers,canUpdate=canManageUsers,canDelete=canManageUsers;
-  const isAdmin=state.user?.role==="admin";
-  const held=normalizePrivileges(state.user?.privileges,state.user?.role);
-  const assignable=isAdmin?privilegeOptions:privilegeOptions.filter(item=>held.includes(item.key));
-  function open(user:Operator|"new"){setTarget(user);setModalError("");setError("");const role=user==="new"||user.role!=="admin"?"petugas":"admin";setForm({username:user==="new"?"":user.username,email:user==="new"?"":user.email??"",password:"",currentPassword:"",role,privileges:user==="new"?["dashboard","dev_site","client_simulator"]:normalizePrivileges(user.privileges,role)});}
-  function togglePrivilege(key:string){setForm(current=>({...current,privileges:current.privileges.includes(key)?current.privileges.filter(item=>item!==key):[...current.privileges,key]}));}
-  async function save(event:FormEvent){
-    event.preventDefault();setBusy(true);setModalError("");setError("");
-    try{
-      await api(target==="new"?"userCreate":"userUpdate",{...form,id:target&&target!=="new"?target.id:undefined});
-      setTarget(null);setNotice(target==="new"?(form.role==="admin"?"Akun admin dibuat.":"Akun petugas dibuat."):"Akun berhasil diperbarui.");await reload();
-    }catch(e){setModalError((e as Error).message);}finally{setBusy(false);}
+export default function UserManagement({ state, api, reload, setError, setNotice }: { state: State; api: Api; reload: () => Promise<void>; setError: (s: string) => void; setNotice: (s: string) => void }) {
+  const [target, setTarget] = useState<Operator | "new" | null>(null);
+  const [detail, setDetail] = useState<Operator | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<Operator | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [modalError, setModalError] = useState("");
+  const [form, setForm] = useState({ username: "", email: "", password: "", currentPassword: "", role: "petugas", privileges: ["dashboard", "dev_site", "client_simulator"] as string[] });
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const [items, setItems] = useState<Operator[]>([]);
+  const [listBusy, setListBusy] = useState(false);
+  const [listError, setListError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const [listToken, setListToken] = useState(0);
+
+  const canManageUsers = can(state.user, "user_management");
+  const canCreate = canManageUsers, canUpdate = canManageUsers, canDelete = canManageUsers;
+  const isAdmin = state.user?.role === "admin";
+  const held = normalizePrivileges(state.user?.privileges, state.user?.role);
+  const assignable = isAdmin ? privilegeOptions : privilegeOptions.filter((item) => held.includes(item.key));
+
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setListBusy(true);
+      void api("listUsers", {
+        page,
+        pageSize,
+        search,
+        role: roleFilter || undefined,
+        active: statusFilter || undefined,
+      }).then((result) => {
+        if (!active) return;
+        setItems(Array.isArray(result.items) ? result.items as Operator[] : []);
+        setTotal(Number(result.total ?? 0));
+        setListError("");
+        setListBusy(false);
+      }).catch((error) => {
+        if (!active) return;
+        setListError((error as Error).message);
+        setItems([]);
+        setTotal(0);
+        setListBusy(false);
+      });
+    }, 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [api, page, pageSize, search, roleFilter, statusFilter, listToken]);
+
+  async function refreshPage() {
+    if (refreshing || busy) return;
+    setRefreshing(true); setError(""); setNotice("");
+    try {
+      await reload();
+      setListToken((token) => token + 1);
+      setNotice("Daftar pengguna diperbarui.");
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setRefreshing(false);
+    }
   }
-  async function change(user:Operator,action:"active"|"delete"){
-    if(action==="delete"&&!window.confirm(`Hapus akun ${user.username}?`))return;
-    setBusy(true);setError("");
-    try{await api(action==="delete"?"userDelete":"userUpdate",{id:user.id,...(action==="active"?{active:!user.active}:{})});await reload();setNotice("Akun diperbarui.");}
-    catch(e){setError((e as Error).message);}finally{setBusy(false);}
+
+  function open(user: Operator | "new") {
+    setTarget(user); setDetail(null); setModalError(""); setError("");
+    const role = user === "new" || user.role !== "admin" ? "petugas" : "admin";
+    setForm({
+      username: user === "new" ? "" : user.username,
+      email: user === "new" ? "" : user.email ?? "",
+      password: "",
+      currentPassword: "",
+      role,
+      privileges: user === "new" ? ["dashboard", "dev_site", "client_simulator"] : normalizePrivileges(user.privileges, role),
+    });
   }
-  const showPrivilegeEditor=canUpdate&&form.role!=="admin"&&(target==="new"||(target&&target.id!==state.user?.id)||isAdmin);
-  return <section className="card master-card">
-    <div className="section-header"><div><h2>User AutoSNAP</h2><p>Kelola user sesuai privilege.</p></div>{canCreate&&<IconButton action="add" tone="primary" onClick={()=>open("new")} label="Tambah Akun" title="Tambah Akun" aria-label="Tambah Akun"/>}</div>
-    <div className="table-wrap"><table><thead><tr><th>USER</th><th>ROLE</th><th>PRIVILEGE</th><th>STATUS</th><th>AKSI</th></tr></thead><tbody>{(state.operators??[]).map(user=><tr key={user.id}>
-      <td><strong>{user.username}</strong>{user.id===state.user?.id&&<span className="cell-caption">Akun Anda</span>}</td>
-      <td>{user.role==="admin"?"Admin":"Petugas"}</td><td><div className="privilege-list">{normalizePrivileges(user.privileges,user.role).map(key=><span key={key}>{privilegeOptions.find(item=>item.key===key)?.label??key}</span>)}</div></td><td><span className={`status-badge ${user.active?"passed":"skipped"}`}>{user.active?"Aktif":"Menunggu aktivasi / nonaktif"}</span></td>
-      <td><div className="inline-actions">{(canUpdate||user.id===state.user?.id)&&<IconButton action="edit" disabled={busy} onClick={()=>open(user)} label="Kelola" title="Kelola"/>}{canUpdate&&isAdmin&&user.id!==state.user?.id&&<button type="button" className="text-button" disabled={busy} onClick={()=>change(user,"active")}>{user.active?"Nonaktifkan":"Aktifkan"}</button>}{canDelete&&user.id!==state.user?.id&&<IconButton action="delete" tone="danger" disabled={busy} onClick={()=>change(user,"delete")}/>}</div></td>
-    </tr>)}</tbody></table></div>
-    {target&&<div className="modal-backdrop"><form className="card edit-modal" onSubmit={save} role="dialog" aria-modal="true">
-      <div className="modal-header"><div><h2>{target==="new"?"Tambah Akun":`Kelola Akun — ${target.username}`}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={()=>{setTarget(null);setModalError("");}}><UiIcon name="close"/></button></div>
-      <div className="modal-body">
-      {modalError&&<div className="form-error" role="alert">{modalError}</div>}
-      <div className="form-grid">
-        {target==="new"&&<><label className="form-field"><span>Username AutoSNAP *</span><input required minLength={3} maxLength={40} autoComplete="off" value={form.username} onChange={e=>setForm({...form,username:e.target.value})}/></label>{isAdmin&&<label className="form-field"><span>Peran</span><select value={form.role} onChange={e=>setForm({...form,role:e.target.value})}><option value="petugas">Petugas</option><option value="admin">Admin</option></select></label>}</>}
-        <label className="form-field wide"><span>Email AutoSNAP *</span><input type="email" required maxLength={254} autoComplete="email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})}/></label>
-        {showPrivilegeEditor&&<fieldset className="privilege-field wide"><legend>Privilege</legend><div className="privilege-options">{assignable.map(item=><label key={item.key}><input type="checkbox" checked={form.privileges.includes(item.key)} onChange={()=>togglePrivilege(item.key)}/><span>{item.label}</span></label>)}</div></fieldset>}
-        {target!=="new"&&target.id===state.user?.id&&<label className="form-field wide"><span>Password saat ini *</span><PasswordInput required autoComplete="current-password" value={form.currentPassword} onChange={e=>setForm({...form,currentPassword:e.target.value})}/></label>}
-        <label className="form-field wide"><span>{target==="new"?"Password *":"Password baru"}</span><PasswordInput required={target==="new"} {...(form.password||target==="new"?{minLength:12}:{})} maxLength={256} autoComplete="new-password" value={form.password} onChange={e=>setForm({...form,password:e.target.value})}/></label>
+
+  function togglePrivilege(key: string) {
+    setForm((current) => ({
+      ...current,
+      privileges: current.privileges.includes(key) ? current.privileges.filter((item) => item !== key) : [...current.privileges, key],
+    }));
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setModalError(""); setError("");
+    try {
+      await api(target === "new" ? "userCreate" : "userUpdate", { ...form, id: target && target !== "new" ? target.id : undefined });
+      setTarget(null);
+      setNotice(target === "new" ? (form.role === "admin" ? "Akun admin dibuat." : "Akun petugas dibuat.") : "Akun berhasil diperbarui.");
+      await reload();
+      setListToken((token) => token + 1);
+    } catch (e) {
+      setModalError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function change(user: Operator, action: "active" | "delete") {
+    setBusy(true); setError(""); setPendingDelete(null);
+    try {
+      await api(action === "delete" ? "userDelete" : "userUpdate", { id: user.id, ...(action === "active" ? { active: !user.active } : {}) });
+      await reload();
+      setListToken((token) => token + 1);
+      setNotice(action === "delete" ? "Akun dihapus." : "Akun diperbarui.");
+      if (detail?.id === user.id) setDetail(null);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const showPrivilegeEditor = canUpdate && form.role !== "admin" && (target === "new" || (target && target.id !== state.user?.id) || isAdmin);
+
+  return (
+    <section className="card master-card">
+      <div className="section-header master-toolbar">
+        <div>
+          <h2>User AutoSNAP</h2>
+          <p>Kelola akun AutoSNAP dengan pencarian, filter, dan pagination server-side.</p>
+        </div>
+        <IconButton action="refresh" disabled={refreshing || listBusy || busy} onClick={() => void refreshPage()} title={refreshing ? "Memuat..." : "Refresh"} aria-label={refreshing ? "Memuat" : "Refresh"} />
       </div>
-      <p className="helper form-footnote">* wajib diisi</p>
-      </div>
-      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={()=>{setTarget(null);setModalError("");}}>Batal</button><button className="primary-button" disabled={busy}>{busy?"Menyimpan...":"Simpan"}</button></div>
-    </form></div>}
-  </section>;
+
+      <DataTable
+        columns={["USER", "EMAIL", "ROLE", "STATUS", "AKSI"]}
+        busy={listBusy}
+        error={listError}
+        empty={search || roleFilter || statusFilter ? "Tidak ada pengguna yang cocok." : "Belum ada akun."}
+        hasRows={items.length > 0}
+        search={
+          <div className="toolbar-row">
+            <label className="form-field grow">
+              <span>Cari</span>
+              <input aria-label="Cari pengguna" value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} placeholder="Username, email, atau nama" />
+            </label>
+            <label className="form-field">
+              <span>Peran</span>
+              <select aria-label="Filter peran" value={roleFilter} onChange={(e) => { setPage(1); setRoleFilter(e.target.value); }}>
+                <option value="">Semua peran</option>
+                <option value="admin">Admin</option>
+                <option value="petugas">Petugas</option>
+              </select>
+            </label>
+            <label className="form-field">
+              <span>Status</span>
+              <select aria-label="Filter status akun" value={statusFilter} onChange={(e) => { setPage(1); setStatusFilter(e.target.value); }}>
+                <option value="">Semua status</option>
+                <option value="true">Aktif</option>
+                <option value="false">Nonaktif</option>
+              </select>
+            </label>
+            <PageSizeSelect pageSize={pageSize} busy={listBusy || refreshing} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
+            {canCreate && <IconButton action="add" tone="primary" disabled={busy || refreshing} onClick={() => open("new")} label="Tambah Akun" title="Tambah Akun" aria-label="Tambah Akun" />}
+          </div>
+        }
+        footer={<PaginationBar page={page} pageSize={pageSize} total={total} busy={listBusy || refreshing} onPageChange={setPage} />}
+      >
+        {items.map((user) => (
+          <tr key={user.id}>
+            <td>
+              <strong>{user.username}</strong>
+              {user.id === state.user?.id && <span className="cell-caption">Akun Anda</span>}
+            </td>
+            <td>{user.email || "—"}</td>
+            <td>{user.role === "admin" ? "Admin" : "Petugas"}</td>
+            <td><span className={`status-badge ${user.active ? "passed" : "skipped"}`}>{user.active ? "Aktif" : "Menunggu aktivasi / nonaktif"}</span></td>
+            <td>
+              <div className="inline-actions">
+                <IconButton action="detail" disabled={busy} onClick={() => setDetail(user)} />
+                {(canUpdate || user.id === state.user?.id) && <IconButton action="edit" disabled={busy} onClick={() => open(user)} label="Kelola" title="Kelola" />}
+                {canUpdate && isAdmin && user.id !== state.user?.id && (
+                  <IconButton action={user.active ? "disable" : "enable"} tone={user.active ? "danger" : "success"} disabled={busy} onClick={() => void change(user, "active")} />
+                )}
+                {canDelete && user.id !== state.user?.id && (
+                  <IconButton action="delete" tone="danger" disabled={busy} onClick={() => setPendingDelete(user)} />
+                )}
+              </div>
+            </td>
+          </tr>
+        ))}
+      </DataTable>
+
+      {detail && (
+        <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setDetail(null); }}>
+          <div className="card edit-modal" role="dialog" aria-modal="true" aria-labelledby="user-detail-title" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <div><h2 id="user-detail-title">Detail Akun</h2><p>{detail.username}</p></div>
+              <button type="button" className="close-button" aria-label="Tutup" title="Tutup" onClick={() => setDetail(null)}><UiIcon name="close" /></button>
+            </div>
+            <div className="modal-body">
+              <section className="detail-summary" aria-label="Informasi akun">
+                <dl>
+                  <dt>Username</dt><dd>{detail.username}</dd>
+                  <dt>Email</dt><dd>{detail.email || "—"}</dd>
+                  <dt>Peran</dt><dd>{detail.role === "admin" ? "Admin" : "Petugas"}</dd>
+                  <dt>Status</dt><dd><span className={`status-badge ${detail.active ? "passed" : "skipped"}`}>{detail.active ? "Aktif" : "Menunggu aktivasi / nonaktif"}</span></dd>
+                  <dt>Privilege</dt><dd><div className="privilege-list">{normalizePrivileges(detail.privileges, detail.role).map((key) => <span key={key}>{privilegeOptions.find((item) => item.key === key)?.label ?? key}</span>)}</div></dd>
+                </dl>
+              </section>
+            </div>
+            <div className="modal-footer">
+              {(canUpdate || detail.id === state.user?.id) && <button type="button" className="secondary-button" onClick={() => open(detail)}>Kelola</button>}
+              <button type="button" className="primary-button" onClick={() => setDetail(null)}>Tutup</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingDelete && (
+        <div className={`modal-backdrop ${target || detail ? "confirm" : "nested"}`} onClick={(event) => { if (event.target === event.currentTarget && !busy) setPendingDelete(null); }}>
+          <div className="card edit-modal modal-md" role="dialog" aria-modal="true" aria-labelledby="delete-user-title" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <div><h2 id="delete-user-title">Konfirmasi Hapus</h2><p>{pendingDelete.username}</p></div>
+              <button type="button" className="close-button" aria-label="Tutup" disabled={busy} onClick={() => setPendingDelete(null)}><UiIcon name="close" /></button>
+            </div>
+            <div className="modal-body"><p>Hapus akun {pendingDelete.username}? Tindakan ini tidak dapat dibatalkan.</p></div>
+            <div className="modal-footer">
+              <button type="button" className="secondary-button" disabled={busy} onClick={() => setPendingDelete(null)}>Batal</button>
+              <button type="button" className="danger-button" disabled={busy} onClick={() => void change(pendingDelete, "delete")}>{busy ? "Menghapus..." : "Konfirmasi"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {target && (
+        <div className={`modal-backdrop${detail ? " nested" : ""}`}>
+          <form className="card edit-modal" onSubmit={save} role="dialog" aria-modal="true">
+            <div className="modal-header">
+              <div><h2>{target === "new" ? "Tambah Akun" : `Kelola Akun — ${target.username}`}</h2></div>
+              <button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={() => { setTarget(null); setModalError(""); }}><UiIcon name="close" /></button>
+            </div>
+            <div className="modal-body">
+              {modalError && <div className="form-error" role="alert">{modalError}</div>}
+              <div className="form-grid">
+                {target === "new" && (
+                  <>
+                    <label className="form-field"><span>Username AutoSNAP *</span><input required minLength={3} maxLength={40} autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></label>
+                    {isAdmin && (
+                      <label className="form-field">
+                        <span>Peran</span>
+                        <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+                          <option value="petugas">Petugas</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </label>
+                    )}
+                  </>
+                )}
+                <label className="form-field wide"><span>Email AutoSNAP *</span><input type="email" required maxLength={254} autoComplete="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
+                {showPrivilegeEditor && (
+                  <fieldset className="privilege-field wide">
+                    <legend>Privilege</legend>
+                    <div className="privilege-options">
+                      {assignable.map((item) => (
+                        <label key={item.key}>
+                          <input type="checkbox" checked={form.privileges.includes(item.key)} onChange={() => togglePrivilege(item.key)} />
+                          <span>{item.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                )}
+                {target !== "new" && target.id === state.user?.id && (
+                  <label className="form-field wide"><span>Password saat ini *</span><PasswordInput required autoComplete="current-password" value={form.currentPassword} onChange={(e) => setForm({ ...form, currentPassword: e.target.value })} /></label>
+                )}
+                <label className="form-field wide">
+                  <span>{target === "new" ? "Password *" : "Password baru"}</span>
+                  <PasswordInput required={target === "new"} {...(form.password || target === "new" ? { minLength: 12 } : {})} maxLength={256} autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+                </label>
+              </div>
+              <p className="helper form-footnote">* wajib diisi</p>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="secondary-button" disabled={busy} onClick={() => { setTarget(null); setModalError(""); }}>Batal</button>
+              <button className="primary-button" disabled={busy}>{busy ? "Menyimpan..." : "Simpan"}</button>
+            </div>
+          </form>
+        </div>
+      )}
+    </section>
+  );
 }

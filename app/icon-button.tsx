@@ -3,7 +3,19 @@
 import type { ButtonHTMLAttributes } from "react";
 import UiIcon from "./ui-icon";
 
-export type IconAction = "add" | "edit" | "delete" | "refresh" | "detail" | "search" | "link" | "close" | "download" | "preview";
+export type IconAction =
+  | "add"
+  | "edit"
+  | "delete"
+  | "refresh"
+  | "detail"
+  | "search"
+  | "link"
+  | "close"
+  | "download"
+  | "preview"
+  | "enable"
+  | "disable";
 
 const labels: Record<IconAction, string> = {
   add: "Tambah",
@@ -16,6 +28,8 @@ const labels: Record<IconAction, string> = {
   close: "Tutup",
   download: "Download",
   preview: "Preview PDF",
+  enable: "Aktifkan",
+  disable: "Nonaktifkan",
 };
 
 const icons: Record<IconAction, Parameters<typeof UiIcon>[0]["name"]> = {
@@ -28,7 +42,9 @@ const icons: Record<IconAction, Parameters<typeof UiIcon>[0]["name"]> = {
   link: "link",
   close: "close",
   download: "download",
-  preview: "eye",
+  preview: "pdf",
+  enable: "power",
+  disable: "ban",
 };
 
 type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -40,16 +56,20 @@ type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
 
 export default function IconButton({ action, label, tone = "default", showLabel = false, className = "", title, "aria-label": ariaLabel, ...rest }: Props) {
   const text = label ?? labels[action];
-  const toneClass = tone === "primary" ? "icon-button primary" : tone === "danger" ? "icon-button danger" : tone === "success" ? "icon-button success" : "icon-button";
+  const toneClass =
+    tone === "primary" ? "icon-button primary" :
+    tone === "danger" ? "icon-button danger" :
+    tone === "success" ? "icon-button success" :
+    "icon-button";
   return (
     <button
       type="button"
-      className={`${toneClass}${showLabel ? " with-label" : ""} ${className}`.trim()}
+      className={`${toneClass}${showLabel ? " with-label" : ""} inline-flex items-center justify-center ${className}`.trim()}
       title={title ?? text}
       aria-label={ariaLabel ?? text}
       {...rest}
     >
-      <UiIcon name={icons[action]} width={16} height={16} />
+      <UiIcon name={icons[action]} size={16} />
       {showLabel && <span>{text}</span>}
     </button>
   );

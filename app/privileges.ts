@@ -6,11 +6,12 @@ export const privilegeOptions=[
   {key:"master_data",label:"Master Data"},
   {key:"user_management",label:"User Management"},
   {key:"history_all",label:"History Semua Pengguna"},
+  {key:"api_workspace",label:"API Workspace"},
 ] as const;
 
 export type PrivilegeKey=typeof privilegeOptions[number]["key"];
 type UserLike={role?:string;privileges?:string[]}|null|undefined;
-type ModuleName="dashboard"|"dev_site"|"client_simulator"|"master_data"|"user_management"|"history";
+type ModuleName="dashboard"|"dev_site"|"client_simulator"|"master_data"|"user_management"|"history"|"api_workspace";
 type ModuleAction="view"|"create"|"update"|"delete"|"run"|"evidence"|"manage"|"view_all";
 
 const privilegeKeys:PrivilegeKey[]=privilegeOptions.map(item=>item.key);
@@ -29,6 +30,7 @@ const legacyModule:Record<string,PrivilegeKey>={
   user_management_update:"user_management",
   user_management_delete:"user_management",
   history_all:"history_all",
+  api_workspace:"api_workspace",
 };
 
 export function normalizePrivileges(value:unknown,role?:string):PrivilegeKey[]{

@@ -58,6 +58,11 @@ const baseProvider = {
 
 test("sim_provider save requires CHANNEL-ID, X-DEVICE-ID, and valid X-PARTNER-ID like Dev Site headers", async () => {
   await withController(async (call, db) => {
+    const optionalPrivateKey = await call("save", { ...baseProvider, name: "Tanpa key saat setup", data: { ...baseProvider.data, clientId: "client-optional", partnerId: "9295", privateKey: "" } });
+    assert.equal(optionalPrivateKey.status, 200, "Private Key PEM is optional while saving the provider");
+    const storedOptional = await db.one("SELECT data FROM autosnap_records WHERE id=$1", [optionalPrivateKey.body.id]);
+    assert.equal(storedOptional.data.privateKey, undefined);
+
     const missingChannel = await call("save", { ...baseProvider, data: { ...baseProvider.data, channelId: "" } });
     assert.equal(missingChannel.status, 400);
     assert.match(missingChannel.body.error, /CHANNEL-ID/);
@@ -92,5 +97,24 @@ test("sim_provider save requires CHANNEL-ID, X-DEVICE-ID, and valid X-PARTNER-ID
     const serviceBadChannel = await call("save", { kind: "sim_service", name: "Create VA Bad", parentId: ok.body.id, data: { method: "POST", path: "/api/v1.0/x", channelId: "too-long", defaultBody: "{}" } });
     assert.equal(serviceBadChannel.status, 400);
     assert.match(serviceBadChannel.body.error, /CHANNEL-ID maksimal 5/);
+  });
+});
+
+test("User API Workspace is validated, listed, and can be deactivated", async () => {
+  await withController(async (call) => {
+    const created = await call("save", { kind: "api_workspace_user", name: "QA Integrasi", data: { username: "qa.integrasi", email: "QA@EXAMPLE.TEST", team: "Quality Assurance", active: true } });
+    assert.equal(created.status, 200);
+
+    const listed = await call("listMasterData", { kind: "api_workspace_user", page: 1, pageSize: 20, search: "quality" });
+    assert.equal(listed.status, 200);
+    assert.equal(listed.body.total, 1);
+    assert.equal(listed.body.items[0].data.email, "qa@example.test");
+    assert.equal(listed.body.items[0].data.active, true);
+
+    const duplicate = await call("save", { kind: "api_workspace_user", name: "QA Lain", data: { username: "QA.INTEGRASI", active: true } });
+    assert.equal(duplicate.status, 409);
+
+    const updated = await call("save", { kind: "api_workspace_user", id: created.body.id, name: "QA Integrasi", data: { username: "qa.integrasi", email: "qa@example.test", team: "Quality Assurance", active: false } });
+    assert.equal(updated.status, 200);
   });
 });

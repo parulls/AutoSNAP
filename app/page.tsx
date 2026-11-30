@@ -7,14 +7,15 @@ import MasterData from "./master-data";
 import Testing from "./testing-panel";
 import ClientSimulatorPanel from "./client-simulator-panel";
 import UserManagement from "./user-management";
+import ApiWorkspacePanel from "./api-workspace";
 import type { State } from "./model";
 import UiIcon from "./ui-icon";
 import Dashboard from "./dashboard";
 import { can } from "./privileges";
 
-type Page="Dashboard"|"Dev Site Client"|"Client Simulator"|"Master Data"|"User Management";
+type Page="Dashboard"|"Dev Site Client"|"Client Simulator"|"Master Data"|"User Management"|"API Workspace";
 const empty:State={records:[],runs:[],scenarios:[],operators:[]};
-const pages:{label:Page;icon:"dashboard"|"testing"|"simulator"|"data"|"users"}[]=[{label:"Dashboard",icon:"dashboard"},{label:"Dev Site Client",icon:"testing"},{label:"Client Simulator",icon:"simulator"},{label:"Master Data",icon:"data"},{label:"User Management",icon:"users"}];
+const pages:{label:Page;icon:"dashboard"|"testing"|"simulator"|"data"|"users"|"workspace"}[]=[{label:"Dashboard",icon:"dashboard"},{label:"Dev Site Client",icon:"testing"},{label:"Client Simulator",icon:"simulator"},{label:"API Workspace",icon:"workspace"},{label:"Master Data",icon:"data"},{label:"User Management",icon:"users"}];
 export default function Home(){
   const [state,setState]=useState<State>(empty),[loading,setLoading]=useState(true),[page,setPage]=useState<Page>("Dashboard");
   const [error,setError]=useState(""),[notice,setNotice]=useState(""),[sidebarOpen,setSidebarOpen]=useState(true),[profileOpen,setProfileOpen]=useState(false),[masterFocus,setMasterFocus]=useState<{kind:"sim_provider";providerId?:string;token:number}|null>(null);
@@ -40,7 +41,7 @@ export default function Home(){
   }
   if(loading)return <div className="auth-screen"><span className="loading-spinner" role="status" aria-label="Memuat AutoSNAP"/></div>;
   if(!state.user)return <>{error&&<div className="form-error" role="alert">{error}</div>}<AuthScreen key={state.setupRequired?"setup":"login"} state={state} api={api} reload={reload}/></>;
-  const moduleOf:Record<Page,"dashboard"|"dev_site"|"client_simulator"|"master_data"|"user_management">={Dashboard:"dashboard","Dev Site Client":"dev_site","Client Simulator":"client_simulator","Master Data":"master_data","User Management":"user_management"};
+  const moduleOf:Record<Page,"dashboard"|"dev_site"|"client_simulator"|"master_data"|"user_management"|"api_workspace">={Dashboard:"dashboard","Dev Site Client":"dev_site","Client Simulator":"client_simulator","Master Data":"master_data","User Management":"user_management","API Workspace":"api_workspace"};
   const allowedPages=pages.filter(entry=>can(state.user,moduleOf[entry.label]));
   const visiblePage=allowedPages.some(entry=>entry.label===page)?page:allowedPages[0]?.label;
   const common={state,api,reload,setError,setNotice};
@@ -58,9 +59,10 @@ export default function Home(){
       {visiblePage==="Dev Site Client"&&<Testing {...common} variant="dev_site"/>}
       {visiblePage==="Client Simulator"&&<ClientSimulatorPanel {...common} onOpenMasterData={can(state.user,"master_data")?(providerId)=>{setMasterFocus({kind:"sim_provider",providerId,token:Date.now()});setPage("Master Data");}:undefined}/>}
       {visiblePage==="User Management"&&<UserManagement {...common}/>}
+      {visiblePage==="API Workspace"&&<ApiWorkspacePanel {...common}/>}
     </main>
-    {logoutOpen&&<div className="modal-backdrop nested" onClick={event=>{if(event.target===event.currentTarget&&!loggingOut)setLogoutOpen(false);}}>
-      <div className="card edit-modal" role="dialog" aria-modal="true" aria-labelledby="logout-title" onClick={event=>event.stopPropagation()}>
+    {logoutOpen&&<div className="modal-backdrop confirm" onClick={event=>{if(event.target===event.currentTarget&&!loggingOut)setLogoutOpen(false);}}>
+      <div className="card edit-modal modal-md" role="dialog" aria-modal="true" aria-labelledby="logout-title" onClick={event=>event.stopPropagation()}>
         <div className="modal-header">
           <div><h2 id="logout-title">Keluar dari AutoSNAP?</h2><p>Proses testing yang sedang berjalan tidak otomatis dibatalkan.</p></div>
           <button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={loggingOut} onClick={()=>setLogoutOpen(false)}><UiIcon name="close"/></button>

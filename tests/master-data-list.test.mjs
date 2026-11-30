@@ -42,12 +42,17 @@ test("Master Data FE uses listMasterData, IconButton, and provider detail", () =
   assert.match(master, /Tambah \$\{labels\[kind\]\}/);
   assert.doesNotMatch(master, /API Service Client Simulator/);
   assert.match(master, /toolbar-row/);
+  assert.match(master, /api_workspace_user/);
+  assert.match(master, /accessMode === "FUNCTION" && field\("privateKey", "Private Key PEM"/);
+  assert.doesNotMatch(master, /refreshPage/);
 });
 
-test("Lainnya custom scenario is validated on FE and BE", () => {
-  assert.match(testing, /Lainnya \(custom\)/);
-  assert.match(testing, /customOverride/);
-  assert.match(testing, /Expected SNAP Code/);
+test("Dev Site Client exposes positive and negative testing only", () => {
+  assert.match(testing, /Positif/);
+  assert.match(testing, /Negatif - token tidak valid/);
+  assert.match(testing, /invalid_access_token/);
+  assert.doesNotMatch(testing, /Lainnya \(custom\)/);
+  assert.doesNotMatch(testing, /customOverride/);
   assert.match(app, /"custom"/);
   assert.match(app, /customOverride/);
   assert.match(app, /Expected SNAP Code Lainnya harus 7 digit/);

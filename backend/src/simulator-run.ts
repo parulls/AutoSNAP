@@ -62,18 +62,17 @@ function signatureHitError(kind:"auth"|"service",raw:string,httpStatus:number|nu
 
 function signatureAuthMaterial(provider:RecordRow){
   const dedicated=decrypt(value(provider,"signatureAuthPrivateKey")).trim();
-  const pem=decrypt(value(provider,"privateKey")).trim();
-  for(const candidate of [dedicated,pem]){
-    if(!candidate)continue;
-    try{return toAspiPrivateKey(candidate);}catch{/* try the PEM stored for local signing */}
+  if(!dedicated)throw {error:"Private Key Signature Authentication belum diisi untuk mode HIT_API.",status:400};
+  try{return toAspiPrivateKey(dedicated);}catch{
+    throw {error:"Private Key Signature Authentication tidak valid. Isi PEM yang utuh.",status:400};
   }
-  throw {error:"Private Key PEM tidak bisa diubah menjadi base64 untuk Signature Authentication. Isi Private Key PEM yang utuh.",status:400};
 }
 
 async function resolveAccessTokenSignature(provider:RecordRow,mode:SignatureMode,clientKey:string,timestamp:string,portal?:{user:RecordRow;gateway?:ClientSimulatorGateway}){
   if(mode==="NONE")return {signature:"",httpStatus:null as number|null,response:null as unknown,mode};
   if(mode==="FUNCTION"){
     const privateKey=decrypt(value(provider,"privateKey"));
+    if(!privateKey.trim())throw {error:"Private Key PEM belum diisi. Isi key pada Penyedia Client Simulator untuk memakai Function Signature Access Token.",status:400};
     const encoding=encodingOf(provider.data.rsaEncoding,"base64");
     return {signature:getXSignatureAccessTokenFunction(privateKey,clientKey,timestamp,encoding),httpStatus:null,response:null,mode};
   }

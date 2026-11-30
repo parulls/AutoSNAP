@@ -52,9 +52,13 @@ export async function collectActivityPdfs(input:BatchInput):Promise<PdfEvidence[
   const stopped=()=>Date.now()>=deadline?"Batas waktu pengambilan PDF tercapai.":"Download PDF dibatalkan.";
   const failure=(path:string,error:string):PdfEvidence=>({path,error});
   const pinned=(index:number)=>input.knownActivities?.[input.operations?.[index]?.key??paths[index]];
+  const namesFor=(index:number)=>{
+    const key=input.operations?.[index]?.key;
+    return (key&&input.activityNames?.[key])||input.activityNames?.[paths[index]];
+  };
   if(!input.before&&!paths.every((_,index)=>!!pinned(index)))return paths.map(path=>failure(path,"Daftar aktivitas awal tidak tersedia; Activity ID tidak ditebak."));
   const before=new Set(input.before??[]),rows=new Map<string,AspiActivity>();
-  const candidate=(index:number)=>pinned(index)??correlateActivity(before,[...rows.values()],paths[index],input.activityNames?.[paths[index]],input.operations?.[index]);
+  const candidate=(index:number)=>pinned(index)??correlateActivity(before,[...rows.values()],paths[index],namesFor(index),input.operations?.[index]);
   // One shared activity listing for the entire run, rather than a new page per API.
   // Retry the listing only while an unambiguous activity is still missing.
   let listingError="";
@@ -63,9 +67,10 @@ export async function collectActivityPdfs(input:BatchInput):Promise<PdfEvidence[
     try{
       for(const row of await input.read())rows.set(row.activityId,row);
       listingError="";
-      for(const path of paths){
-        const match=describeActivityMatch(before,[...rows.values()],path,input.activityNames?.[path]);
-        const label=input.activityNames?.[path]?.[0]||path;
+      for(let index=0;index<paths.length;index++){
+        const path=paths[index];
+        const match=describeActivityMatch(before,[...rows.values()],path,namesFor(index));
+        const label=namesFor(index)?.[0]||path;
         if(match.result==="matched")await input.report("running",`${label}: Activity ID ditemukan`);
         else if(match.result==="ACTIVITY_AMBIGUOUS")await input.report("running",`${label}: beberapa kandidat Activity ID`);
         else await input.report("running",`${label}: mencari Activity ID…`);
@@ -93,7 +98,7 @@ export async function collectActivityPdfs(input:BatchInput):Promise<PdfEvidence[
       const index=cursor++,path=paths[index];
       // Two identical service calls cannot be distinguished safely using just a service name.
       const selected=candidate(index),sameId=selected?paths.filter((_,i)=>candidate(i)?.activityId===selected.activityId).length:0;
-      const match=describeActivityMatch(before,[...rows.values()],path,input.activityNames?.[path]);
+      const match=describeActivityMatch(before,[...rows.values()],path,namesFor(index));
       const activity=sameId===1?selected:null;
       if(!active())results[index]=failure(path,stopped());
       else if(!activity){
@@ -104,7 +109,7 @@ export async function collectActivityPdfs(input:BatchInput):Promise<PdfEvidence[
         results[index]=failure(path,detail);
       }
       else{
-        const label=String(activity.service||input.activityNames?.[path]?.[0]||path).trim()||path;
+        const label=String(activity.service||namesFor(index)?.[0]||path).trim()||path;
         await input.report("running",`${label}: mengunduh PDF · Activity ID ${activity.activityId}`);
         let error="";
         let attempts=0;
@@ -132,7 +137,7 @@ export async function collectActivityPdfs(input:BatchInput):Promise<PdfEvidence[
       const result=results[index];
       result.key=input.operations?.[index]?.key;
       await input.onResult?.(result);
-      const doneLabel=String(result.activity?.service||input.activityNames?.[path]?.[0]||path).trim()||path;
+      const doneLabel=String(result.activity?.service||namesFor(index)?.[0]||path).trim()||path;
       await input.report(result.pdf?"completed":"failed",result.pdf?`${doneLabel}: PDF diterima · Activity ID ${result.activity!.activityId}`:`${doneLabel}: ${result.error}`);
     }
   };

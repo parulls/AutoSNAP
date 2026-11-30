@@ -16,12 +16,14 @@ export default function PdfPreview({runId,activityId,fileName,onClose,confirmCro
     }catch(cause){if(active)setError(cause instanceof Error?cause.message:"PDF gagal dimuat.");}})();
     return()=>{active=false;controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl);};
   },[runId,activityId,confirmCrossUser]);
-  return <dialog ref={dialog} onCancel={onClose} aria-labelledby="pdf-preview-title" className="m-auto h-[85vh] w-[95vw] max-w-5xl overflow-hidden rounded-lg border border-slate-200 p-0 backdrop:bg-slate-900/50">
+  return <dialog ref={dialog} onCancel={onClose} aria-labelledby="pdf-preview-title" className="app-dialog dialog-xl">
     <div className="modal-header"><div><h2 id="pdf-preview-title">Preview PDF</h2><p>{fileName}</p></div>
       <div className="inline-actions">{url&&<a className="text-button" href={url} download={fileName}>Download PDF</a>}
         <button type="button" className="close-button" aria-label="Tutup" title="Tutup" onClick={onClose}><UiIcon name="close"/></button>
       </div>
     </div>
-    {error?<p role="alert" className="p-4 text-red-700">{error}</p>:url?<iframe title="PDF resmi ASPI" src={url} className="h-[calc(100%-60px)] w-full border-0"/>:<p role="status" className="p-4">Memuat PDF…</p>}
+    <div className="modal-body pdf-preview-body">
+      {error?<p role="alert" className="field-error">{error}</p>:url?<iframe title="PDF resmi ASPI" src={url} className="pdf-preview-frame"/>:<p role="status" className="helper">Memuat PDF…</p>}
+    </div>
   </dialog>;
 }

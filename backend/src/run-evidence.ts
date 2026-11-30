@@ -186,7 +186,7 @@ export class RunEvidenceService{
         try{
           results=await this.portal.collectEvidence({
             user:input.user,before:plan.beforeIds,paths:missing.map(op=>op.path),operations:missing,knownActivities:pinned,
-            activityNames:Object.fromEntries(missing.map(op=>[op.path,[op.service,...activityAliasesFor(op.path)]])),
+            activityNames:Object.fromEntries(missing.flatMap(op=>[[op.key,[op.service,...activityAliasesFor(op.path)]],[op.path,[op.service,...activityAliasesFor(op.path)]]])),
             deadline:Date.now()+Math.max(1,deadline-Date.now()),session:input.session,signal:input.signal,onProgress:emit,onEvidence:accept,pdfCapture:input.pdfCapture,
           });
         }

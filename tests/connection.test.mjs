@@ -87,20 +87,20 @@ test("testing starts with explicit choices, no hidden target or manual token inp
 test("terminal progress shows backend events and leaves Cancel active while testing runs",()=>{
   const Progress=component("app/testing-progress.tsx");
   const html=renderToStaticMarkup(createElement(Progress,{progress:{status:"running",stage:"access_token",steps:[{stage:"signature_auth",status:"completed",at:"2026-11-17T02:00:00Z",detail:"Signature diterima"},{stage:"access_token",status:"running",at:"2026-11-17T02:00:01Z",detail:"Mengambil token"}]},running:true,formReady:false,onCancel:async()=>{},onClose:()=>{}}));
-  assert.match(html,/role="log"/);assert.match(html,/Signature diterima/);assert.match(html,/Mengambil token/);assert.match(html,/Cancel Testing/);
+  assert.match(html,/role="log"/);assert.match(html,/Signature diterima/);assert.match(html,/Mengambil token/);assert.match(html,/Batalkan pengujian/);
   assert.doesNotMatch(html,/danger-button"[^>]*disabled|danger-button disabled/);
-  assert.match(html,/aria-label="Tutup"[^>]*disabled|disabled[^>]*aria-label="Tutup"/);assert.match(html,/Proses berjalan/);
+  assert.match(html,/aria-label="Tutup"[^>]*disabled|disabled[^>]*aria-label="Tutup"/);assert.match(html,/Pengujian sedang berlangsung/);
 });
 
 test("execution log claims form ready and shows Tutup only when formReady after run ends",()=>{
   const Progress=component("app/testing-progress.tsx");
   const locked=renderToStaticMarkup(createElement(Progress,{progress:{status:"completed",stage:"finished",steps:[{stage:"finished",status:"completed",at:"2026-11-17T02:00:05Z",detail:"PASSED"}]},running:false,formReady:false,accountBusy:true,onCancel:async()=>{},onClose:()=>{}}));
-  assert.match(locked,/akun ASPI dipakai proses lain/);
+  assert.match(locked,/akun portal sedang dipakai proses lain/);
   assert.match(locked,/aria-label="Tutup"/);
   assert.doesNotMatch(locked,/close-button"[^>]*disabled|disabled=""/);
-  assert.doesNotMatch(locked,/form siap digunakan/);
+  assert.doesNotMatch(locked,/Formulir siap dipakai lagi/);
   const ready=renderToStaticMarkup(createElement(Progress,{progress:{status:"completed",stage:"finished",steps:[{stage:"finished",status:"completed",at:"2026-11-17T02:00:05Z",detail:"PASSED"}]},running:false,formReady:true,accountBusy:false,onCancel:async()=>{},onClose:()=>{}}));
-  assert.match(ready,/form siap digunakan/);
+  assert.match(ready,/Formulir siap dipakai lagi/);
   assert.match(ready,/aria-label="Tutup"/);
   assert.doesNotMatch(ready,/>Tutup Log</);
 });
@@ -109,17 +109,17 @@ test("finished progress lines must not keep form locked when own process already
   const Progress=component("app/testing-progress.tsx");
   // Mirrors the bug: log already has finished/PASSED while running=false and formReady=true.
   const html=renderToStaticMarkup(createElement(Progress,{progress:{status:"completed",stage:"finished",steps:[{stage:"finished",status:"completed",at:"2026-11-17T02:00:05Z",detail:"PASSED"}]},running:false,formReady:true,accountBusy:false,onCancel:async()=>{},onClose:()=>{}}));
-  assert.match(html,/Proses selesai - form siap digunakan/);
+  assert.match(html,/Pengujian selesai\. Formulir siap dipakai lagi/);
   assert.match(html,/aria-label="Tutup"/);
-  assert.doesNotMatch(html,/Proses berjalan|Menunggu form|Menghentikan/);
+  assert.doesNotMatch(html,/Pengujian sedang berlangsung|Menunggu formulir|Menghentikan/);
 });
 
 test("execution log disables Tutup while finalizing even if finished step already appears",()=>{
   const Progress=component("app/testing-progress.tsx");
   const html=renderToStaticMarkup(createElement(Progress,{progress:{status:"running",stage:"finalizing",steps:[{stage:"finalizing",status:"running",at:"2026-11-17T02:00:04Z",detail:"Melepaskan sesi"}]},running:true,formReady:false,onCancel:async()=>{},onClose:()=>{}}));
-  assert.match(html,/melepaskan sesi ASPI/i);
+  assert.match(html,/melepas sesi portal/i);
   assert.match(html,/aria-label="Tutup"[^>]*disabled|disabled[^>]*aria-label="Tutup"/);
-  assert.doesNotMatch(html,/form siap digunakan/);
+  assert.doesNotMatch(html,/Formulir siap dipakai lagi/);
 });
 
 test("a Dev Site draft requires an owner, defaults to ASPI Sandbox and has editable channel",()=>{

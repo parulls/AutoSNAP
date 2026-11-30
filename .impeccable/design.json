@@ -1,0 +1,755 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-30T01:34:45.578Z",
+  "title": "Design System: AutoSNAP",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "Indigo Signal",
+        "canonical": "oklch(56.7% 0.159 275.2)",
+        "tonalRamp": [
+          "#070036",
+          "#19056f",
+          "#2f3094",
+          "#4a53b9",
+          "#6976df",
+          "#8c9cff",
+          "#b9c6ff",
+          "#e9eeff"
+        ]
+      },
+      "primary-hover": {
+        "role": "primary",
+        "displayName": "Indigo Pressed",
+        "canonical": "oklch(51.9% 0.162 274.4)",
+        "tonalRamp": [
+          "#060037",
+          "#180371",
+          "#2d3096",
+          "#4853bb",
+          "#6776e2",
+          "#8a9cff",
+          "#b9c6ff",
+          "#e9eeff"
+        ]
+      },
+      "primary-soft": {
+        "role": "primary",
+        "displayName": "Indigo Wash",
+        "canonical": "oklch(95.7% 0.015 277.9)",
+        "tonalRamp": [
+          "#0a0b11",
+          "#23242c",
+          "#40414a",
+          "#5f616a",
+          "#80828b",
+          "#a2a4af",
+          "#c6c8d3",
+          "#eceef9"
+        ]
+      },
+      "background": {
+        "role": "neutral",
+        "displayName": "Cool Canvas",
+        "canonical": "oklch(97.9% 0.003 264.5)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#242526",
+          "#414243",
+          "#606163",
+          "#818284",
+          "#a4a5a7",
+          "#c8c9cb",
+          "#edeef0"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Card White",
+        "canonical": "oklch(100.0% 0.000 89.9)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "surface-hover": {
+        "role": "neutral",
+        "displayName": "Hover Gray",
+        "canonical": "oklch(97.0% 0.004 271.4)",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#242527",
+          "#414244",
+          "#606164",
+          "#818285",
+          "#a4a5a8",
+          "#c8c9cc",
+          "#edeef1"
+        ]
+      },
+      "inset": {
+        "role": "neutral",
+        "displayName": "Inset Wash",
+        "canonical": "oklch(98.4% 0.003 247.9)",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#242527",
+          "#414244",
+          "#606163",
+          "#818284",
+          "#a3a5a7",
+          "#c7c9cb",
+          "#edeff1"
+        ]
+      },
+      "row": {
+        "role": "neutral",
+        "displayName": "Row Line",
+        "canonical": "oklch(96.8% 0.007 247.9)",
+        "tonalRamp": [
+          "#090b0e",
+          "#222528",
+          "#3f4246",
+          "#5e6265",
+          "#7f8386",
+          "#a2a5a9",
+          "#c6cacd",
+          "#ebeff3"
+        ]
+      },
+      "sidebar": {
+        "role": "neutral",
+        "displayName": "Console Black",
+        "canonical": "oklch(17.8% 0.013 270.6)",
+        "tonalRamp": [
+          "#090b11",
+          "#23252b",
+          "#3f4249",
+          "#5e6169",
+          "#7f828a",
+          "#a2a5ad",
+          "#c6c9d2",
+          "#ebeef7"
+        ]
+      },
+      "sidebar-hover": {
+        "role": "neutral",
+        "displayName": "Console Hover",
+        "canonical": "oklch(23.2% 0.020 271.8)",
+        "tonalRamp": [
+          "#080b14",
+          "#21252f",
+          "#3e424d",
+          "#5d616d",
+          "#7e828f",
+          "#a0a5b2",
+          "#c4c9d7",
+          "#e9eefc"
+        ]
+      },
+      "text-primary": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "oklch(23.2% 0.018 270.5)",
+        "tonalRamp": [
+          "#080b13",
+          "#22252e",
+          "#3e424c",
+          "#5d616c",
+          "#7e828e",
+          "#a1a5b1",
+          "#c4c9d5",
+          "#eaeefb"
+        ]
+      },
+      "text-secondary": {
+        "role": "neutral",
+        "displayName": "Slate Label",
+        "canonical": "oklch(55.1% 0.023 264.4)",
+        "tonalRamp": [
+          "#070b15",
+          "#1f2531",
+          "#3c424f",
+          "#5b616f",
+          "#7b8291",
+          "#9ea5b4",
+          "#c2c9d9",
+          "#e7efff"
+        ]
+      },
+      "text-disabled": {
+        "role": "neutral",
+        "displayName": "Disabled Gray",
+        "canonical": "oklch(71.4% 0.019 261.3)",
+        "tonalRamp": [
+          "#070b13",
+          "#20252f",
+          "#3c424c",
+          "#5b626c",
+          "#7c838e",
+          "#9ea5b1",
+          "#c2cad6",
+          "#e7effc"
+        ]
+      },
+      "button-ink": {
+        "role": "neutral",
+        "displayName": "Button Ink",
+        "canonical": "oklch(37.2% 0.039 257.3)",
+        "tonalRamp": [
+          "#020b1b",
+          "#192638",
+          "#354357",
+          "#536278",
+          "#74849a",
+          "#96a6be",
+          "#b9cbe3",
+          "#e5efff"
+        ]
+      },
+      "slate-mid": {
+        "role": "neutral",
+        "displayName": "Slate Mid",
+        "canonical": "oklch(44.6% 0.037 257.3)",
+        "tonalRamp": [
+          "#030b1b",
+          "#192637",
+          "#354356",
+          "#546277",
+          "#748499",
+          "#97a6bd",
+          "#bacbe2",
+          "#e5efff"
+        ]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "oklch(92.2% 0.007 268.5)",
+        "tonalRamp": [
+          "#0a0b0e",
+          "#242529",
+          "#404246",
+          "#5f6165",
+          "#808287",
+          "#a3a5aa",
+          "#c7c9ce",
+          "#eceef3"
+        ]
+      },
+      "control-border": {
+        "role": "neutral",
+        "displayName": "Control Stroke",
+        "canonical": "oklch(86.9% 0.020 252.9)",
+        "tonalRamp": [
+          "#060c13",
+          "#1e262f",
+          "#3b434d",
+          "#59626d",
+          "#7a838e",
+          "#9da6b2",
+          "#c0cad6",
+          "#e5f0fc"
+        ]
+      },
+      "success": {
+        "role": "semantic",
+        "displayName": "Pass Green",
+        "canonical": "oklch(62.7% 0.170 149.2)",
+        "tonalRamp": [
+          "#001101",
+          "#002f0d",
+          "#00511e",
+          "#007630",
+          "#029d44",
+          "#44c167",
+          "#6de78a",
+          "#c7ffd0"
+        ]
+      },
+      "danger": {
+        "role": "semantic",
+        "displayName": "Fail Red",
+        "canonical": "oklch(57.7% 0.215 27.3)",
+        "tonalRamp": [
+          "#230000",
+          "#4f0001",
+          "#810006",
+          "#b9000f",
+          "#e73430",
+          "#ff7366",
+          "#ffb3a9",
+          "#ffe9e5"
+        ]
+      },
+      "skipped": {
+        "role": "semantic",
+        "displayName": "Slate Skip",
+        "canonical": "oklch(55.4% 0.041 257.4)",
+        "tonalRamp": [
+          "#020b1c",
+          "#182639",
+          "#344358",
+          "#536279",
+          "#73849b",
+          "#95a6bf",
+          "#b9cbe4",
+          "#e5efff"
+        ]
+      },
+      "focus": {
+        "role": "neutral",
+        "displayName": "Focus Blue",
+        "canonical": "oklch(80.9% 0.096 251.8)",
+        "tonalRamp": [
+          "#000a25",
+          "#00254c",
+          "#134373",
+          "#356496",
+          "#5686ba",
+          "#78a9df",
+          "#a1cdff",
+          "#e3f0ff"
+        ]
+      },
+      "scrim": {
+        "role": "neutral",
+        "displayName": "Modal Scrim",
+        "canonical": "oklch(20.8% 0.040 265.8 / 0.502)",
+        "tonalRamp": [
+          "#040a1c",
+          "#1c2539",
+          "#384258",
+          "#566178",
+          "#77829b",
+          "#99a5bf",
+          "#bdc9e4",
+          "#e7efff"
+        ]
+      },
+      "passed-bg": {
+        "role": "semantic",
+        "displayName": "Pass Wash",
+        "canonical": "oklch(98.2% 0.018 155.8)",
+        "tonalRamp": [
+          "#050d08",
+          "#1e2821",
+          "#3b453e",
+          "#59645d",
+          "#7a867e",
+          "#9da9a0",
+          "#c0cdc4",
+          "#e5f2e9"
+        ]
+      },
+      "passed-text": {
+        "role": "semantic",
+        "displayName": "Pass Text",
+        "canonical": "oklch(52.7% 0.137 150.1)",
+        "tonalRamp": [
+          "#001101",
+          "#002f0f",
+          "#005121",
+          "#007633",
+          "#379954",
+          "#5ebd76",
+          "#83e299",
+          "#c7ffd1"
+        ]
+      },
+      "passed-border": {
+        "role": "semantic",
+        "displayName": "Pass Line",
+        "canonical": "oklch(92.5% 0.081 156.0)",
+        "tonalRamp": [
+          "#001104",
+          "#002e16",
+          "#134e2f",
+          "#376f4e",
+          "#58916e",
+          "#7bb590",
+          "#9ed9b3",
+          "#c4ffd9"
+        ]
+      },
+      "failed-bg": {
+        "role": "semantic",
+        "displayName": "Fail Wash",
+        "canonical": "oklch(97.1% 0.013 17.4)",
+        "tonalRamp": [
+          "#100909",
+          "#2b2323",
+          "#493f3f",
+          "#685e5e",
+          "#8a7f7f",
+          "#ada2a2",
+          "#d1c6c6",
+          "#f7ebeb"
+        ]
+      },
+      "failed-text": {
+        "role": "semantic",
+        "displayName": "Fail Text",
+        "canonical": "oklch(50.5% 0.190 27.5)",
+        "tonalRamp": [
+          "#230000",
+          "#4f0001",
+          "#810005",
+          "#b51517",
+          "#dd453c",
+          "#ff7366",
+          "#ffb3a9",
+          "#ffe9e5"
+        ]
+      },
+      "failed-border": {
+        "role": "semantic",
+        "displayName": "Fail Line",
+        "canonical": "oklch(88.5% 0.059 18.3)",
+        "tonalRamp": [
+          "#1e0003",
+          "#3d171a",
+          "#5e3536",
+          "#805354",
+          "#a37475",
+          "#c89797",
+          "#eebaba",
+          "#ffe8e8"
+        ]
+      },
+      "warning-bg": {
+        "role": "semantic",
+        "displayName": "Amber Wash",
+        "canonical": "oklch(98.7% 0.021 95.3)",
+        "tonalRamp": [
+          "#0e0b03",
+          "#282519",
+          "#454235",
+          "#656154",
+          "#868274",
+          "#a9a596",
+          "#cdc9ba",
+          "#f3efdf"
+        ]
+      },
+      "warning-text": {
+        "role": "semantic",
+        "displayName": "Amber Text",
+        "canonical": "oklch(55.5% 0.146 49.0)",
+        "tonalRamp": [
+          "#1e0100",
+          "#411600",
+          "#6c2d00",
+          "#9b4400",
+          "#c56323",
+          "#ed864b",
+          "#ffb68f",
+          "#ffeade"
+        ]
+      },
+      "warning-border": {
+        "role": "semantic",
+        "displayName": "Amber Line",
+        "canonical": "oklch(92.4% 0.115 95.7)",
+        "tonalRamp": [
+          "#110a00",
+          "#2e2400",
+          "#4f4100",
+          "#736000",
+          "#97811e",
+          "#bba448",
+          "#e0c96d",
+          "#ffefaf"
+        ]
+      },
+      "info-bg": {
+        "role": "semantic",
+        "displayName": "Info Wash",
+        "canonical": "oklch(97.0% 0.014 254.6)",
+        "tonalRamp": [
+          "#070b11",
+          "#20262c",
+          "#3d434a",
+          "#5c6269",
+          "#7d838b",
+          "#9fa6ae",
+          "#c3cad2",
+          "#e8eff8"
+        ]
+      },
+      "info-text": {
+        "role": "semantic",
+        "displayName": "Info Text",
+        "canonical": "oklch(48.8% 0.217 264.4)",
+        "tonalRamp": [
+          "#01003b",
+          "#01007d",
+          "#0326b2",
+          "#1e50da",
+          "#3f76ff",
+          "#77a2ff",
+          "#afc9ff",
+          "#e7efff"
+        ]
+      },
+      "info-border": {
+        "role": "semantic",
+        "displayName": "Info Line",
+        "canonical": "oklch(88.2% 0.057 254.1)",
+        "tonalRamp": [
+          "#000a22",
+          "#102640",
+          "#2c4360",
+          "#4b6381",
+          "#6b84a4",
+          "#8da7c9",
+          "#b0ccee",
+          "#e4f0ff"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Dashboard metric figures only."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Page title in the top bar."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Card and section titles. Modal titles are 16px."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Page default. Tabs use this size at weight 500."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Field labels at 13px. Button labels share the size at weight 500."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Editors and response payloads."
+      }
+    },
+    "shadows": [
+      {
+        "name": "resting-card",
+        "value": "0 1px 2px #0f111714, 0 1px 3px #0f11170a",
+        "purpose": "Cards at rest."
+      },
+      {
+        "name": "control",
+        "value": "0 1px 2px #0f111714",
+        "purpose": "Labeled buttons and icon buttons."
+      },
+      {
+        "name": "menu",
+        "value": "0 12px 30px #0f172a1a",
+        "purpose": "Profile menu."
+      },
+      {
+        "name": "dialog",
+        "value": "0 16px 48px #0f111728",
+        "purpose": "Modals."
+      },
+      {
+        "name": "field-focus",
+        "value": "0 0 0 3px #2563eb18",
+        "purpose": "Focused inputs and selects."
+      }
+    ],
+    "motion": [
+      {
+        "name": "control",
+        "value": "background-color .15s, color .15s, border-color .15s",
+        "purpose": "Buttons, links, and field borders."
+      },
+      {
+        "name": "press",
+        "value": "transform .12s ease",
+        "purpose": "Icon button press scales to 0.96."
+      },
+      {
+        "name": "spin",
+        "value": ".8s linear infinite",
+        "purpose": "Loading and button spinners."
+      },
+      {
+        "name": "reduced",
+        "value": "animation-duration .01ms, transition-duration .01ms",
+        "purpose": "prefers-reduced-motion cuts motion to a snap."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "workspace",
+        "value": "1100px"
+      },
+      {
+        "name": "testing",
+        "value": "1150px"
+      },
+      {
+        "name": "shell",
+        "value": "760px"
+      },
+      {
+        "name": "compact",
+        "value": "640px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one filled action on a surface: save, send, confirm.",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\">Simpan</button>",
+      "css": ".ds-btn-primary{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:var(--radius);font-family:Inter,Arial,sans-serif;font-size:13px;font-weight:500;line-height:18px;white-space:nowrap;box-shadow:var(--shadow-sm);cursor:pointer;transition:background-color .15s,color .15s,border-color .15s;min-height:var(--control-h);padding:6px 12px;border:1px solid var(--primary);background:var(--primary);color:#fff}.ds-btn-primary:hover{background:var(--primary-hover);border-color:var(--primary-hover);color:#fff}.ds-btn-primary:focus-visible{outline:3px solid #93c5fd;outline-offset:3px}.ds-btn-primary:disabled{cursor:not-allowed;opacity:.55}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "The paired action: cancel, filter, duplicate.",
+      "html": "<button class=\"ds-btn-secondary\" type=\"button\">Batal</button>",
+      "css": ".ds-btn-secondary{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:var(--radius);font-family:Inter,Arial,sans-serif;font-size:13px;font-weight:500;line-height:18px;white-space:nowrap;box-shadow:var(--shadow-sm);cursor:pointer;transition:background-color .15s,color .15s,border-color .15s;min-height:var(--control-h);padding:6px 12px;border:1px solid var(--border);background:var(--surface);color:#334155}.ds-btn-secondary:hover{background:#f4f5f8;border-color:#cfd3dc;color:var(--text-primary)}.ds-btn-secondary:focus-visible{outline:3px solid #93c5fd;outline-offset:3px}.ds-btn-secondary:disabled{cursor:not-allowed;opacity:.55}"
+    },
+    {
+      "name": "Text Button",
+      "kind": "button",
+      "refersTo": "button-text",
+      "description": "A quieter indigo action on a white chip, 32px tall.",
+      "html": "<button class=\"ds-btn-text\" type=\"button\">Detail</button>",
+      "css": ".ds-btn-text{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:var(--radius);font-family:Inter,Arial,sans-serif;font-size:13px;font-weight:500;line-height:18px;white-space:nowrap;box-shadow:var(--shadow-sm);cursor:pointer;transition:background-color .15s,color .15s,border-color .15s;min-height:32px;padding:5px 10px;border:1px solid var(--border);background:#fff;color:var(--primary)}.ds-btn-text:hover{background:var(--primary-soft);border-color:#c9ceef;color:var(--primary-hover)}.ds-btn-text:focus-visible{outline:3px solid #93c5fd;outline-offset:3px}.ds-btn-text:disabled{cursor:not-allowed;opacity:.55}"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "The standard labeled field: 36px, 8px radius, indigo focus ring.",
+      "html": "<label class=\"ds-field\"><span class=\"ds-field-label\">Nama request</span><input class=\"ds-input\" placeholder=\"Nama collection\" /></label>",
+      "css": ".ds-field{display:flex;flex-direction:column;gap:6px;font-family:Inter,Arial,sans-serif;font-size:13px;font-weight:500;color:var(--text-primary)}.ds-field-label{line-height:1.35}.ds-input{width:100%;min-height:var(--control-h);padding:8px 12px;border:1px solid #cbd5e1;border-radius:var(--radius);background:#fff;color:var(--text-primary);font-family:Inter,Arial,sans-serif;font-size:13px;font-weight:400;line-height:18px;outline:none}.ds-input::placeholder{color:var(--text-disabled)}.ds-input:focus{border-color:var(--primary);box-shadow:0 0 0 3px #2563eb18}.ds-input:disabled{background:#f8fafc;color:#64748b}"
+    },
+    {
+      "name": "Sidebar Navigation",
+      "kind": "nav",
+      "refersTo": "nav-item",
+      "description": "Console-black rail. The active destination is a solid indigo row.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Navigasi utama\"><button class=\"ds-nav-item\" type=\"button\">Dashboard</button><button class=\"ds-nav-item ds-nav-item-active\" type=\"button\">API Workspace</button></nav>",
+      "css": ".ds-nav{display:grid;gap:5px;width:232px;padding:14px;background:var(--sidebar);border-radius:var(--radius)}.ds-nav-item{display:flex;align-items:center;width:100%;padding:11px 12px;border:0;border-radius:7px;background:transparent;color:#cbd5e1;text-align:left;font-family:Inter,Arial,sans-serif;font-size:14px;font-weight:500;line-height:1.5;cursor:pointer;transition:background-color .15s,color .15s}.ds-nav-item:hover{background:var(--sidebar-hover);color:#fff}.ds-nav-item:focus-visible{outline:3px solid #93c5fd;outline-offset:3px}.ds-nav-item-active,.ds-nav-item-active:hover{background:var(--primary);color:#fff}"
+    },
+    {
+      "name": "Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "White tool surface: hairline, 8px radius, 16px padding, resting shadow.",
+      "html": "<section class=\"ds-card\"><h2>Collection</h2><p>Kelompok request pengujian.</p></section>",
+      "css": ".ds-card{padding:var(--space-4);border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);box-shadow:var(--md-elevation-1);font-family:Inter,Arial,sans-serif;color:var(--text-primary)}.ds-card h2{margin:0;font-size:17px;line-height:1.4;font-weight:600;letter-spacing:-.25px}.ds-card p{margin:2px 0 0;color:var(--text-secondary);font-size:12px;line-height:1.45;font-weight:400}"
+    },
+    {
+      "name": "Status Badge",
+      "kind": "chip",
+      "refersTo": "status-badge",
+      "description": "5px result chip with a dot. Wash and text change with the result; indigo is not a result.",
+      "html": "<span class=\"ds-badge\">Skipped</span> <span class=\"ds-badge ds-badge-passed\">Passed</span> <span class=\"ds-badge ds-badge-failed\">Failed</span> <span class=\"ds-badge ds-badge-warning\">Warning</span> <span class=\"ds-badge ds-badge-running\">Running</span>",
+      "css": ".ds-badge{display:inline-flex;align-items:center;gap:6px;border:1px solid #cbd5e1;border-radius:5px;padding:3px 8px;background:#f8fafc;color:#475569;font-family:Inter,Arial,sans-serif;font-size:12px;font-weight:500;line-height:18px}.ds-badge::before{content:\"\";width:5px;height:5px;border-radius:50%;background:currentColor}.ds-badge-passed{border-color:#bbf7d0;background:#f0fdf4;color:#15803d}.ds-badge-failed{border-color:#fecaca;background:#fef2f2;color:#b91c1c}.ds-badge-warning{border-color:#fde68a;background:#fffbeb;color:#b45309}.ds-badge-running{border-color:#bfdbfe;background:var(--primary-soft);color:#1d4ed8}"
+    },
+    {
+      "name": "Tabs",
+      "kind": "custom",
+      "refersTo": "tab",
+      "description": "Text tabs on a hairline. Active state is a 2px indigo underline.",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\"><button class=\"ds-tab ds-tab-active\" type=\"button\">Request</button><button class=\"ds-tab\" type=\"button\">History</button></div>",
+      "css": ".ds-tabs{display:flex;gap:20px;border-bottom:1px solid var(--border);font-family:Inter,Arial,sans-serif}.ds-tab{padding:10px 1px 12px;border:0;border-bottom:2px solid transparent;background:none;color:var(--text-secondary);font-family:inherit;font-size:14px;font-weight:500;line-height:1.5;cursor:pointer;transition:color .15s,border-color .15s}.ds-tab:hover{color:var(--primary)}.ds-tab:focus-visible{outline:3px solid #93c5fd;outline-offset:3px}.ds-tab-active,.ds-tab-active:hover{border-bottom-color:var(--primary);color:var(--primary)}"
+    },
+    {
+      "name": "Data Table",
+      "kind": "custom",
+      "description": "Inset header, 13px rows, hairline rules, inset hover.",
+      "html": "<div class=\"ds-table-wrap\"><table class=\"ds-table\"><thead><tr><th>Waktu</th><th>API</th><th>HTTP</th></tr></thead><tbody><tr><td>30 Nov 2026, 08.00</td><td>POST balance<strong class=\"ds-caption\">/v1.0/balance-inquiry</strong></td><td>200</td></tr></tbody></table></div>",
+      "css": ".ds-table-wrap{overflow-x:auto;font-family:Inter,Arial,sans-serif;color:var(--text-primary)}.ds-table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}.ds-table th{padding:11px 12px;border-block:1px solid var(--border);background:#f8fafc;color:var(--text-secondary);font-size:11px;font-weight:600;letter-spacing:.45px;white-space:nowrap}.ds-table td{padding:14px 12px;border-bottom:1px solid #f1f5f9;vertical-align:middle}.ds-table tbody tr:hover{background:#f8fafc}.ds-caption{display:block;margin-top:4px;color:var(--text-secondary);font-size:12px;font-weight:400}"
+    },
+    {
+      "name": "Modal",
+      "kind": "custom",
+      "description": "Fixed header, scrolling body, end-aligned footer, on the dim scrim.",
+      "html": "<div class=\"ds-scrim\"><section class=\"ds-modal\" role=\"dialog\" aria-label=\"Simpan collection\"><header class=\"ds-modal-header\"><div><h2>Simpan collection</h2><p>Perubahan berlaku untuk workspace ini.</p></div><button class=\"ds-close\" type=\"button\" aria-label=\"Tutup\">×</button></header><div class=\"ds-modal-body\"><p class=\"ds-modal-copy\">Nama dan deskripsi collection tersimpan di server.</p></div><footer class=\"ds-modal-footer\"><button class=\"ds-modal-secondary\" type=\"button\">Batal</button><button class=\"ds-modal-primary\" type=\"button\">Simpan</button></footer></section></div>",
+      "css": ".ds-scrim{display:flex;align-items:center;justify-content:center;padding:16px;background:#0f172a80;font-family:Inter,Arial,sans-serif}.ds-modal{display:flex;flex-direction:column;width:min(440px,100%);max-height:320px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);color:var(--text-primary);box-shadow:var(--shadow-modal);overflow:hidden}.ds-modal-header,.ds-modal-footer{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-shrink:0;padding:12px 16px;background:var(--surface)}.ds-modal-header{border-bottom:1px solid var(--border)}.ds-modal-footer{align-items:center;justify-content:flex-end;gap:8px;border-top:1px solid var(--border)}.ds-modal-header h2{margin:0;font-size:16px;line-height:1.35;font-weight:600}.ds-modal-header p,.ds-modal-copy{margin:4px 0 0;color:var(--text-secondary);font-size:12px;line-height:1.45}.ds-modal-body{padding:16px;overflow:auto}.ds-close{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border:1px solid #fecaca;border-radius:var(--radius);background:#fef2f2;color:var(--danger);box-shadow:var(--shadow-sm);cursor:pointer;font-size:16px;line-height:1}.ds-close:hover{background:#fee2e2;border-color:#fca5a5;color:#b91c1c}.ds-close:focus-visible,.ds-modal-secondary:focus-visible,.ds-modal-primary:focus-visible{outline:3px solid #93c5fd;outline-offset:3px}.ds-modal-secondary,.ds-modal-primary{display:inline-flex;align-items:center;justify-content:center;min-height:var(--control-h);padding:6px 12px;border-radius:var(--radius);font-family:inherit;font-size:13px;font-weight:500;line-height:18px;box-shadow:var(--shadow-sm);cursor:pointer;transition:background-color .15s,color .15s,border-color .15s}.ds-modal-secondary{border:1px solid var(--border);background:#fff;color:#334155}.ds-modal-secondary:hover{background:#f4f5f8;border-color:#cfd3dc;color:var(--text-primary)}.ds-modal-primary{border:1px solid var(--primary);background:var(--primary);color:#fff}.ds-modal-primary:hover{background:var(--primary-hover);border-color:var(--primary-hover)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Operator Console",
+    "overview": "The shipped AutoSNAP workspace is an operator console for internal SNAP API testing. A near-black sidebar names the destination. A cool gray canvas holds white cards. The density is a testing bench: metrics, filters, forms, tables, and logs. It is not a marketing page.\n\nOne indigo does the pointing. It marks the active sidebar item, the primary button, links, the selected tab, and the focused field. Results use their own washes, so green, red, amber, and blue still mean pass, fail, warning, and running.\n\nThe materials are already shared by Dashboard, Dev Site Client, Client Simulator, Master Data, User Management, and API Workspace. New operate screens stay on those cards, underline tabs, 36px fields, existing buttons, tables, and the modal shell.",
+    "keyCharacteristics": [
+      "Near-black sidebar, cool-gray canvas, white hairline cards",
+      "One indigo for the active destination, the primary action, the selected tab, and focus",
+      "Short Inter scale with 13px controls at 36px height",
+      "Low resting shadow on cards; deep shadow only on dialogs",
+      "Status washes kept apart from the indigo"
+    ],
+    "rules": [
+      {
+        "name": "The Indigo Signal Rule",
+        "body": "Primary indigo is reserved for the active sidebar item, the primary button, links, the active tab underline, and the focused control border.",
+        "section": "colors"
+      },
+      {
+        "name": "The Status Wash Rule",
+        "body": "Pass, fail, warning, and running are pale washes with darker text. They do not borrow the primary button fill. Running is info text on the indigo wash, not a solid indigo pill.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Face Rule",
+        "body": "Workspace text is Inter, with Arial and sans-serif behind it. Payloads, editors, and response blocks are Consolas, with Courier New behind them.",
+        "section": "typography"
+      },
+      {
+        "name": "The Workspace Scale Rule",
+        "body": "Metrics are 28px at weight 600. Page titles are 24px at weight 600. Section titles are 17px at weight 600. Body copy is 14px at weight 400. Controls are 13px. Help and captions are 12px. Column titles are 11px at weight 600.",
+        "section": "typography"
+      },
+      {
+        "name": "The Fixed Shell Rule",
+        "body": "The app is a 100dvh grid: a 232px sidebar and a scrolling main column padded 20px. The sidebar collapses to 72px, and at 760px the shell becomes a 64px rail with labels hidden.",
+        "section": "layout"
+      },
+      {
+        "name": "The Hairline Card Rule",
+        "body": "Content cards rest on a 1px hairline and the low elevation shadow. The deep shadow is for dialogs. Metric cards are the hover exception: a faint blue shadow, not a hard offset.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Shared Radius Rule",
+        "body": "Cards, fields, and labeled buttons use the 8px radius token. Sidebar rows and icon buttons use 7px. Status badges use 5px.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "**Do** keep every workspace page in the fixed shell: a 232px console-black sidebar and a cool-canvas column padded 20px.",
+      "**Do** place tools and records on white cards with a 1px hairline, 8px radius, 16px padding, and the low elevation shadow.",
+      "**Do** use indigo for the active sidebar item, the primary button, links, the active tab underline, and the focused field border.",
+      "**Do** size labeled buttons and text fields to 36px height and 13px type. Fields are padded 8px by 12px. Primary and secondary buttons are padded 6px by 12px.",
+      "**Do** show pass, fail, warning, and running as status washes in a 5px badge.",
+      "**Do** open editing and confirmation in the modal shell: dim scrim, fixed header, scrolling body, and end-aligned footer actions."
+    ],
+    "donts": [
+      "**Don't** invent a second palette, a new typeface, or a marketing hero on workspace pages.",
+      "**Don't** copy the sign-in gate (gradient slab, 40px headline) into a tool screen.",
+      "**Don't** drop the card hairline or switch the low elevation for a hard offset shadow.",
+      "**Don't** turn tabs into pills or a segmented control. Tabs are text on a hairline with a 2px indigo underline when active.",
+      "**Don't** paint pass, fail, or warning with the primary indigo fill."
+    ]
+  }
+}

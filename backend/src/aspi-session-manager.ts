@@ -58,16 +58,26 @@ export class AspiSessionManager{
       const sessionValid = await validate(page);
 
       if (!sessionValid) {
-        await this.loginIfRequired(page, user);
-
-        let validAfterLogin = await validate(page);
-        // Swagger/panel can lag right after redirect from sign-in.
-        if (!validAfterLogin) {
-          await new Promise<void>(resolve=>setTimeout(resolve,1500));
-          validAfterLogin = await validate(page);
+        let validAfterLogin = false;
+        let lastError: unknown;
+        for (let attempt = 0; attempt < 3 && !validAfterLogin; attempt++) {
+          signal?.throwIfAborted();
+          try {
+            await this.loginIfRequired(page, user);
+            validAfterLogin = await validate(page);
+            if (!validAfterLogin) {
+              await new Promise<void>(resolve => setTimeout(resolve, 1500));
+              validAfterLogin = await validate(page);
+            }
+          } catch (error) {
+            lastError = error;
+            if (signal?.aborted) throw error;
+            if (error instanceof AspiAutomationError && error.outcome === "AUTH_INTERACTION_REQUIRED") throw error;
+            await new Promise<void>(resolve => setTimeout(resolve, 1000));
+          }
         }
-
         if (!validAfterLogin) {
+          if (lastError instanceof AspiAutomationError) throw lastError;
           throw new AspiAutomationError(
             "AUTH_SESSION_EXPIRED",
             "Login ASPI selesai, tetapi halaman tujuan belum dapat diakses."
@@ -113,7 +123,7 @@ export class AspiSessionManager{
 
   /** Safe-stage renew only (open session / activity / PDF). Never re-Execute a target API. */
   async renewSessionIfExpired(page:Page,user:RecordRow,opts:{maxAttempts?:number;logger?:{log:(message:string)=>void}}= {}){
-    const maxAttempts=Math.min(2,Math.max(1,opts.maxAttempts??2));
+    const maxAttempts=Math.min(3,Math.max(1,opts.maxAttempts??2));
     let lastError:unknown;
     for(let attempt=1;attempt<=maxAttempts;attempt++){
       try{

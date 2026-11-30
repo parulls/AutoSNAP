@@ -22,7 +22,7 @@ export {resolveRequestPath};
 type RegistrationStep={portalUrl:string;path:string;body:Record<string,unknown>;externalId:string};
 type ProgressReporter=(stage:string,status:"running"|"completed"|"failed",detail?:string)=>Promise<void>;
 type PortalInput={authFlow?:"unknown"|"b2b"|"b2b2c"|"none";workflow?:AuthWorkflow;omitBody?:boolean;bodyText?:string;serviceName?:string;parameters?:Record<string,unknown>;parameterDefinitions?:Parameter[];portalUrl:string;path:string;method:string;body:Record<string,unknown>;client:RecordRow;user:RecordRow;externalId:string;extraHeaders:Record<string,string>;registration?:RegistrationStep|null;negativeAccessToken?:boolean;signal?:AbortSignal;onProgress?:ProgressReporter};
-type ExecutePolicy={bodyText?:string;omitBody?:boolean;expectedRelative?:string;optionalHeaders?:string[]};
+type ExecutePolicy={bodyText?:string;omitBody?:boolean;expectedRelative?:string;optionalHeaders?:string[];user?:RecordRow};
 const value=(row:RecordRow,key:string)=>String(row.data[key]??"");
 export function aspiActivityDownloadUrl(activityId:string){
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(activityId))throw new Error("Activity ID ASPI tidak valid.");
@@ -124,7 +124,7 @@ export class PortalEngine{
       const headers:Record<string,string>=input.kind==="auth"
         ?{"X-TIMESTAMP":input.timestamp,"X-CLIENT-KEY":input.clientKey??"","Private_Key":input.privateKey??""}
         :{"Content-Type":"application/json","X-TIMESTAMP":input.timestamp,"X-CLIENT-SECRET":input.clientSecret??"","HttpMethod":input.method??"POST","EndpoinUrl":input.endpoint??"","AccessToken":input.accessToken??""};
-      const result=await this.execute(acquired.page,target.page,target.path,"POST",headers,{},undefined,input.kind==="service"?{bodyText:input.bodyText??""}:{});
+      const result=await this.execute(acquired.page,target.page,target.path,"POST",headers,{},undefined,{...(input.kind==="service"?{bodyText:input.bodyText??""}:{}),user});
       const checks=(result.request as {automationChecks?:{label?:string;passed?:boolean}[]}).automationChecks??[];
       if(input.kind==="service"&&checks.some(item=>item.label==="Request body"&&item.passed===false))throw {error:"Signature Service ASPI menandatangani body yang berbeda dari body Client Simulator. Signature tidak dipakai.",status:502};
       const body=this.object(result.body);
@@ -150,7 +150,7 @@ export class PortalEngine{
         return url.hostname==="apidevportal.aspi-indonesia.or.id"&&url.pathname==="/client-simulator";
       },hooks?.signal);
       release=acquired.release;
-      return await runClientSimulatorOnPage(acquired.page,form,()=>{void acquired.beat?.();},hooks?.onProgress,hooks?.signal);
+      return await runClientSimulatorOnPage(acquired.page,form,()=>{void acquired.beat?.();},hooks?.onProgress,hooks?.signal,async()=>{await this.sessions.renewSessionIfExpired(acquired.page,user,{maxAttempts:2,logger:this.logger});});
     }catch(error){
       if(error instanceof AspiAutomationError){
         const busy=error.outcome==="ASPI_SESSION_BUSY";
@@ -174,13 +174,28 @@ export class PortalEngine{
         return url.hostname==="apidevportal.aspi-indonesia.or.id"&&url.pathname==="/client-simulator-activity";
       },signal);
       release=acquired.release;
-      const rows=await readClientSimulatorActivities(acquired.page);
+      let rows;
+      try{
+        rows=await readClientSimulatorActivities(acquired.page);
+      }catch(error){
+        if(!(error instanceof ClientSimulatorPortalError)||error.code!=="ASPI_SESSION_EXPIRED")throw error;
+        await this.sessions.renewSessionIfExpired(acquired.page,user,{maxAttempts:2,logger:this.logger});
+        rows=await readClientSimulatorActivities(acquired.page);
+      }
       const matched=findActivityById(rows,id);
       if(!matched.ok)throw matched.code==="ASPI_ACTIVITY_AMBIGUOUS"
         ?new ClientSimulatorPortalError("ASPI_ACTIVITY_AMBIGUOUS","Activity ID muncul lebih dari satu kali. AutoSNAP tidak memilih baris secara acak.")
         :new ClientSimulatorPortalError("ASPI_ACTIVITY_NOT_FOUND","Activity ID tersimpan, tetapi barisnya belum ditemukan di Client Simulator Activity. Transaksi tidak dijalankan ulang.");
       if(officialActivityId(matched.activity.activityId)!==id)throw new ClientSimulatorPortalError("ASPI_ACTIVITY_AMBIGUOUS","Activity ID yang diunduh tidak sama dengan Activity ID pada history.");
-      const pdf=await downloadClientSimulatorActivityPdf(acquired.page,matched.activity);
+      let pdf;
+      try{
+        pdf=await downloadClientSimulatorActivityPdf(acquired.page,matched.activity);
+      }catch(error){
+        if(!(error instanceof ClientSimulatorPortalError)||error.code!=="ASPI_SESSION_EXPIRED")throw error;
+        await this.sessions.renewSessionIfExpired(acquired.page,user,{maxAttempts:2,logger:this.logger});
+        await readClientSimulatorActivities(acquired.page);
+        pdf=await downloadClientSimulatorActivityPdf(acquired.page,matched.activity);
+      }
       return {activity:matched.activity,pdf};
     }finally{
       await release?.();
@@ -196,7 +211,8 @@ export class PortalEngine{
     const execute:typeof this.execute=async(...args)=>{
       input.signal?.throwIfAborted();
       const startedAt=new Date().toISOString();
-      const result=await this.execute(...args);
+      const policy={...(args[7]??{}),user:input.user};
+      const result=await this.execute(args[0],args[1],args[2],args[3],args[4],args[5],args[6],policy);
       Object.assign(result.request,{method:args[3],httpStatus:result.status,startedAt,finishedAt:new Date().toISOString()});
       completedRequests.push(result.request);
       input.signal?.throwIfAborted();
@@ -283,7 +299,16 @@ export class PortalEngine{
       };
       await executeWorkflow(nodes,Object.fromEntries(nodes.map(node=>[node.stage,async()=>{
         const detail=node.stage==="api_request"?`${input.serviceName??input.path} — ${input.method} ${input.path}`:node.stage==="access_token"?(profile.token==="provided"?"Token tersimpan milik client terpilih":"Access Token B2B"):node.stage==="customer_token"?"Customer token dari consent User SNAP terpilih":undefined;
-        await report(node.stage,"running",detail);await handlers[node.stage]();await report(node.stage,"completed",detail);
+        const sentBefore=completedRequests.length;
+        const run=async()=>{await report(node.stage,"running",detail);await handlers[node.stage]();await report(node.stage,"completed",detail);};
+        try{await run();}
+        catch(error){
+          if(!(error instanceof AspiAutomationError)||error.outcome!=="AUTH_SESSION_EXPIRED"||!page||completedRequests.length!==sentBefore)throw error;
+          await report(node.stage,"running","Sesi ASPI berakhir atau login gagal. Login ulang, tahap dilanjutkan.");
+          await this.sessions.renewSessionIfExpired(page,input.user,{maxAttempts:3,logger:this.logger});
+          await handlers[node.stage]();
+          await report(node.stage,"completed",detail);
+        }
       }])) as Record<AuthStage,()=>Promise<void>>);
       if(!target)throw new AspiAutomationError("AUTOMATION_ERROR","Workflow belum mengeksekusi API target.");
       const evidenceSession:AspiEvidenceSession={page,release,beat:sessionBeat};sessionHandedOff=true;
@@ -334,10 +359,19 @@ export class PortalEngine{
     // Swagger ASPI kadang selesai memuat body editor lebih dahulu, tetapi event
     // Try it out belum terpasang. Muat ulang satu kali sebelum ada Execute/API
     // request sehingga pemulihan ini aman dan tidak membuat request ganda.
-    for(let activationAttempt=0;activationAttempt<2;activationAttempt++){
+    let sessionRetries=0;
+    let formRetries=0;
+    while(true){
       await page.goto(url,{waitUntil:"domcontentloaded",timeout:60000});
       await this.activateTestingPanel(page);
-      if(!await this.hasSwagger(page))throw new AspiAutomationError("AUTH_SESSION_EXPIRED","Sesi ASPI tidak lagi memberikan akses ke Aplikasi Pengujian.",await this.panelDiagnostic(page));
+      if(!await this.hasSwagger(page)){
+        if(policy.user&&sessionRetries<2){
+          sessionRetries++;
+          await this.sessions.renewSessionIfExpired(page,policy.user,{maxAttempts:3,logger:this.logger});
+          continue;
+        }
+        throw new AspiAutomationError("AUTH_SESSION_EXPIRED","Sesi ASPI tidak lagi memberikan akses ke Aplikasi Pengujian.",await this.panelDiagnostic(page));
+      }
       ({operation}=await this.forms.operation(page,path,method));
       if(!(await operation.getAttribute("class"))?.includes("is-open")){
         await operation.locator(".opblock-summary").click();
@@ -347,7 +381,8 @@ export class PortalEngine{
         await this.forms.activateTryOut(operation,path);
         break;
       }catch(error){
-        if(!(error instanceof AspiAutomationError)||error.outcome!=="FORM_NOT_READY"||activationAttempt===1)throw error;
+        if(!(error instanceof AspiAutomationError)||error.outcome!=="FORM_NOT_READY"||formRetries>=1)throw error;
+        formRetries++;
       }
     }
     for(const [name,entry] of Object.entries(parameters??{}))await this.forms.fillParameter(operation,name,typeof entry==="object"?JSON.stringify(entry):String(entry));

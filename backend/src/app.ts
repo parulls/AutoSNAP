@@ -39,10 +39,12 @@ import {buildCheckpoint,canResumeTesting,canRetryEvidence,failedStage,markStage,
 import {withSentProfile} from "./header-profile";
 import {pdfCaptureProfile,type PdfCaptureProfile} from "./pdf-browser";
 import {listMasterData} from "./master-data-list";
+import {listUsers} from "./list-users";
+import {ApiWorkspace} from "./api-workspace";
 
 type Scenario={id:string;group:string;service:string;scenario:string;expected:string;expectedCode:string|null};
 type Input=Record<string,unknown>;
-const kinds=new Set(["client","project","environment","snap_user","service","endpoint","template","sim_provider","sim_service"]);
+const kinds=new Set(["client","project","environment","snap_user","api_workspace_user","service","endpoint","template","sim_provider","sim_service"]);
 const parentKinds:Record<string,string>={project:"client",environment:"project",service:"endpoint",template:"endpoint",sim_service:"sim_provider"};
 const get=(rows:RecordRow[],id:unknown,kind:string)=>rows.find(row=>row.id===id&&row.kind===kind);
 const value=(row:RecordRow|undefined,key:string)=>String(row?.data[key]??"");
@@ -84,13 +86,16 @@ export class AutoSnapController {
     const e=error as {error?:string;status?:number;message?:string;code?:string;detail?:string};
     // PostgreSQL SQLSTATE is five chars (e.g. 42703). App codes use SCREAMING_SNAKE.
     const pgCode=typeof e.code==="string"&&/^[0-9A-Z]{5}$/.test(e.code)?e.code:undefined;
-    if(pgCode==="42703"){
+    if(pgCode==="42703"||pgCode==="42P01"){
       console.error("[DATABASE_SCHEMA_ERROR]",e.message??e.detail??e.error);
-      return res.status(503).json({error:"Skema database belum lengkap (kolom hilang). Terapkan migrasi evidence PDF / leases, lalu coba Proses Ulang Bukti lagi.",code:"DATABASE_SCHEMA_ERROR"});
+      const relation=/relation "([^"]+)" does not exist/i.exec(e.message??"");
+      const missing=relation?.[1]??"";
+      const workspace=/autosnap_api_/i.test(missing)||/autosnap_api_/i.test(e.message??"");
+      return res.status(503).json({error:workspace?"Tabel API Workspace belum ada di database. Terapkan migrasi API Workspace, lalu muat ulang.":pgCode==="42P01"?"Tabel database yang diperlukan belum ada. Terapkan migrasi, lalu coba lagi.":"Skema database belum lengkap (kolom hilang). Terapkan migrasi evidence PDF / leases, lalu coba Proses Ulang Bukti lagi.",code:"DATABASE_SCHEMA_ERROR"});
     }
     if(pgCode){
       console.error(`[DATABASE_ERROR_${pgCode}]`,e.message??e.detail??e.error);
-      return res.status(500).json({error:e.error??"Kesalahan database saat memproses bukti. Hubungi administrator.",code:"DATABASE_ERROR"});
+      return res.status(500).json({error:e.error??"Database menolak operasi ini. Tidak ada status keberhasilan yang dibuat. Hubungi administrator.",code:"DATABASE_ERROR"});
     }
     return res.status(e.status??500).json({error:e.error??"Terjadi kesalahan server. Hubungi administrator.",...(e.code?{code:e.code}:{})});
   }
@@ -138,6 +143,11 @@ export class AutoSnapController {
         return res.json({ok:true,message:"Password berhasil diperbarui. Silakan masuk."});
       }
       const user=await this.user(req);if(!user)return this.fail(res,clientError("Sesi login diperlukan.",401));
+      if(action.startsWith("workspace")){
+        if(!can(user,"api_workspace"))return this.fail(res,clientError("Anda tidak memiliki privilege API Workspace.",403));
+        if(action==="workspaceSend")await this.enforceRateLimit(`workspace:${user.id}`,30,10*60_000);
+        return res.json(await new ApiWorkspace(this.db).run(action,input,user));
+      }
       if(action==="logout"){
         const token=req.headers.cookie?.split(";").map(x=>x.trim()).find(x=>x.startsWith("autosnap_session="))?.slice("autosnap_session=".length);
         if(token)await this.db.query("DELETE FROM autosnap_sessions WHERE hash=$1",[sha256(token)]);
@@ -162,6 +172,10 @@ export class AutoSnapController {
       if(action==="listMasterData"){
         await this.enforceRateLimit(`master-list:${user.id}`,120,60_000);
         return res.json(await listMasterData(this.db,user,input));
+      }
+      if(action==="listUsers"){
+        await this.enforceRateLimit(`user-list:${user.id}`,120,60_000);
+        return res.json(await listUsers(this.db,user,input));
       }
       if(action==="linkClientServices"){
         if(!can(user,"master_data"))return this.fail(res,clientError("Anda tidak memiliki privilege Master Data.",403));
@@ -543,6 +557,7 @@ export class AutoSnapController {
     if(old&&old.kind!==kind)return this.fail(res,clientError("Jenis data tidak dapat diubah."));
     if(kind==="endpoint"&&parentId)return this.fail(res,clientError("Dev Site Endpoint adalah akar konfigurasi; parent harus kosong."));
     if(kind==="sim_provider"&&parentId)return this.fail(res,clientError("Penyedia Client Simulator adalah akar; parent harus kosong."));
+    if(kind==="api_workspace_user"&&parentId)return this.fail(res,clientError("User API Workspace adalah data utama; parent harus kosong."));
     // Keep Dev Site and Client Simulator master-data trees isolated.
     if(kind==="service"&&parentId&&get(rows,parentId,"sim_provider"))return this.fail(res,clientError("API Service Dev Site tidak dapat digantungkan pada Penyedia Client Simulator."));
     if(kind==="sim_service"&&parentId&&get(rows,parentId,"endpoint"))return this.fail(res,clientError("API Service Client Simulator tidak dapat digantungkan pada Dev Site Endpoint."));
@@ -577,6 +592,24 @@ export class AutoSnapController {
       data.displayUsername=displayUsername;
       data.email=email;
       data.username=email;
+    }
+    if(kind==="api_workspace_user"){
+      const username=String(data.username??"").trim().replace(/[ \t\f\v]+/g," ");
+      const email=String(data.email??"").trim().toLowerCase();
+      const team=String(data.team??"").trim().replace(/[ \t\f\v]+/g," ");
+      const description=String(data.description??"").trim();
+      if(!username)return this.fail(res,clientError("Username / ID User API Workspace wajib diisi."));
+      if(username.length>80||/[\r\n]/.test(username))return this.fail(res,clientError("Username / ID User API Workspace maksimal 80 karakter tanpa baris baru."));
+      if(email&&!/^\S+@\S+\.\S+$/.test(email))return this.fail(res,clientError("Email User API Workspace harus valid jika diisi."));
+      if(email&&rows.some(row=>row.kind==="api_workspace_user"&&row.id!==id&&String(row.data.email??"").trim().toLowerCase()===email))return this.fail(res,clientError("Email User API Workspace sudah digunakan.",409));
+      if(rows.some(row=>row.kind==="api_workspace_user"&&row.id!==id&&String(row.data.username??"").trim().toLowerCase()===username.toLowerCase()))return this.fail(res,clientError("Username / ID User API Workspace sudah digunakan.",409));
+      if(team.length>120)return this.fail(res,clientError("Unit / Tim maksimal 120 karakter."));
+      if(description.length>500)return this.fail(res,clientError("Catatan maksimal 500 karakter."));
+      data.username=username;
+      data.email=email;
+      data.team=team;
+      data.description=description;
+      data.active=data.active!==false;
     }
     if(kind==="service"&&data.config)validateConfig(data.config);
     if(kind==="service"&&data.code&&!/^\d{2}$/.test(String(data.code)))return this.fail(res,clientError("Service code harus dua digit."));
@@ -632,7 +665,6 @@ export class AutoSnapController {
       try{data.signatureAccessTokenMode=normalizeSignatureMode(data.signatureAccessTokenMode??"FUNCTION");data.signatureServiceMode=normalizeSignatureMode(data.signatureServiceMode??"FUNCTION");}catch(error){return this.fail(res,error);}
       if(data.signatureAccessTokenMode==="HIT_API"&&!String(data.signatureAccessTokenUrl??"").trim())return this.fail(res,clientError("Endpoint Signature Authentication wajib untuk mode HIT_API."));
       if(data.signatureServiceMode==="HIT_API"&&!String(data.signatureServiceUrl??"").trim())return this.fail(res,clientError("Endpoint Signature Service wajib untuk mode HIT_API."));
-      if((data.signatureAccessTokenMode==="HIT_API"||data.signatureAccessTokenMode==="FUNCTION")&&!data.privateKey&&!data.signatureAuthPrivateKey)return this.fail(res,clientError("Private Key PEM wajib. Mode HIT_API mengubah PEM itu menjadi base64 sebelum signature-auth."));
       if(data.signatureServiceMode==="HIT_API"&&!data.clientSecret)return this.fail(res,clientError("Client Secret wajib untuk HIT_API Signature Service."));
       if(data.rsaEncoding&&!["hex","base64"].includes(String(data.rsaEncoding)))return this.fail(res,clientError("Encoding RSA harus hex atau base64."));
       if(data.hmacEncoding&&!["hex","base64"].includes(String(data.hmacEncoding)))return this.fail(res,clientError("Encoding HMAC harus hex atau base64."));

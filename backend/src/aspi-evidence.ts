@@ -14,27 +14,37 @@ function serviceLabelMatches(service:string,alias:string){
   return label===name||label.endsWith(name)||name.endsWith(label);
 }
 
-/** A new row must uniquely match the executed service. Never choose the latest arbitrary ID. */
-export function correlateActivity(before:Set<string>,after:AspiActivity[],path:string,configuredNames:string[]=[],window?:{startedAt?:string;finishedAt?:string}){
+function activityNamesFor(path:string,configuredNames:string[]){
   const pathAliases=activityAliasesFor(path);
   const pathTail=normalize(path.split("/").at(-1)??path);
-  const names=[...new Set([
+  return [...new Set([
     ...pathAliases,
     ...(pathAliases.length?[]:[pathTail]),
     ...configuredNames.map(normalize).map(name=>name.replace(/^api/,"")),
   ].filter(Boolean))];
-  const matches=after.filter(row=>{
-    if(before.has(row.activityId))return false;
-    if(window?.startedAt&&!activityWithinWindow(row.timestamp,window.startedAt,window.finishedAt))return false;
-    return names.some(name=>serviceLabelMatches(row.service,name)||normalize(row.service)===normalize(path));
-  });
-  return matches.length===1?matches[0]:null;
+}
+
+function nameMatches(row:AspiActivity,path:string,names:string[]){
+  return names.some(name=>serviceLabelMatches(row.service,name)||normalize(row.service)===normalize(path));
+}
+
+/** A new row must uniquely match the executed service. Never choose the latest arbitrary ID. */
+export function correlateActivity(before:Set<string>,after:AspiActivity[],path:string,configuredNames:string[]=[],window?:{startedAt?:string;finishedAt?:string}){
+  const names=activityNamesFor(path,configuredNames);
+  const matches=after.filter(row=>!before.has(row.activityId)&&nameMatches(row,path,names));
+  // One fresh row for this service is the activity, even when ASPI's timestamp
+  // falls outside the step window (clock skew or an unparsed table time).
+  if(matches.length===1)return matches[0];
+  if(matches.length>1&&window?.startedAt){
+    const timed=matches.filter(row=>activityWithinWindow(row.timestamp,window.startedAt!,window.finishedAt));
+    if(timed.length===1)return timed[0];
+  }
+  return null;
 }
 
 /** Diagnostic summary for Activity ID matching (no secrets). */
 export function describeActivityMatch(before:Set<string>,after:AspiActivity[],path:string,configuredNames:string[]=[]){
-  const pathAliases=activityAliasesFor(path);
-  const names=[...pathAliases,...configuredNames.map(normalize)];
+  const names=activityNamesFor(path,configuredNames);
   const fresh=after.filter(row=>!before.has(row.activityId));
   const matched=fresh.filter(row=>names.some(name=>serviceLabelMatches(row.service,name))||serviceLabelMatches(row.service,path.split("/").at(-1)??""));
   return {
@@ -98,7 +108,11 @@ export async function readActivities(page:Page,deadline?:number):Promise<AspiAct
         const url=new URL(link.getAttribute("href")??"",location.origin);
         const activityId=url.searchParams.get("activityId")??"";
         if(url.origin!==location.origin||url.pathname!=="/sandboxactivity/downloadreportactivity"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(activityId))continue;
-        return [{activityId,service:clean(cells[2]?.textContent),timestamp:clean(cells[1]?.textContent),downloadUrl:url.toString()}];
+        const headers=Array.from(row.closest("table")?.querySelectorAll("thead th")??[]).map(cell=>clean(cell.textContent));
+        const column=(pattern:RegExp,fallback:number)=>headers.findIndex(header=>pattern.test(header))>=0?headers.findIndex(header=>pattern.test(header)):fallback;
+        const service=clean(cells[column(/service|layanan/i,2)]?.textContent);
+        const timestamp=clean(cells[column(/waktu|time|tanggal|date/i,1)]?.textContent);
+        return [{activityId,service,timestamp,downloadUrl:url.toString()}];
       }catch{/* Ignore malformed third-party links, never guess Activity IDs. */}
     }
     return [];

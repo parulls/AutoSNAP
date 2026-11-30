@@ -6,9 +6,9 @@ import type {EndpointConfig} from "../backend/src/endpoint-config";
 import UiIcon from "./ui-icon";
 
 type Draft={name:string;module:string;code:string;method:string;path:string;portalUrl:string;requestBody:string;config:EndpointConfig};
-type Props={users:Item[];endpoint?:Item;service?:Item;api:Api;reload:()=>Promise<void>;onClose:()=>void;linkEnvironmentId?:string};
+type Props={users:Item[];endpoint?:Item;service?:Item;api:Api;reload:()=>Promise<void>;onClose:()=>void;linkEnvironmentId?:string;nested?:boolean};
 
-export default function DocumentationImport({users,endpoint,service,api,reload,onClose,linkEnvironmentId}:Props){
+export default function DocumentationImport({users,endpoint,service,api,reload,onClose,linkEnvironmentId,nested=false}:Props){
   const initial=endpoint&&service?.data.config?JSON.stringify({name:service.name,module:service.data.module,code:service.data.code,method:endpoint.data.method,path:endpoint.data.path,portalUrl:endpoint.data.portalUrl,requestBody:service.data.requestBody??"",config:service.data.config},null,2):"";
   const [url,setUrl]=useState(String(endpoint?.data.portalUrl??""));
   const [userId,setUserId]=useState(users.length===1?users[0].id:"");
@@ -49,7 +49,7 @@ export default function DocumentationImport({users,endpoint,service,api,reload,o
     if(!parsed)return;
     setDraft(JSON.stringify({...parsed,config:{...parsed.config,[key]:value,...(key==="authFlow"?{workflow:undefined}:{})}},null,2));setConfirmed(false);
   }
-  return <div className="modal-backdrop documentation-backdrop">
+  return <div className={`modal-backdrop documentation-backdrop${nested?" nested":""}`}>
     <section ref={dialog} className="card edit-modal documentation-modal" role="dialog" aria-modal="true" aria-labelledby="import-title"
       onKeyDown={event=>{
         if(event.key==="Escape"&&!busy){event.preventDefault();onClose();}
@@ -60,9 +60,11 @@ export default function DocumentationImport({users,endpoint,service,api,reload,o
         if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
         else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
       }}>
-      <header className="documentation-heading modal-header">
-        <div><h2 id="import-title">{endpoint?"Edit Dev Site Endpoint":"Tambah Dev Site Endpoint"}</h2>
-        <p>Tempel URL operasi ASPI untuk mengambil konfigurasi dan sample request.</p></div>
+      <header className="modal-header">
+        <div>
+          <h2 id="import-title">{endpoint?"Edit Dev Site Endpoint":"Tambah Dev Site Endpoint"}</h2>
+          <p>Tempel URL operasi ASPI untuk mengambil konfigurasi dan sample request.</p>
+        </div>
         <button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={onClose}><UiIcon name="close"/></button>
       </header>
       {error&&<p role="alert" className="form-error">{error}</p>}
@@ -158,7 +160,7 @@ export default function DocumentationImport({users,endpoint,service,api,reload,o
           </label>
         </div>}
       </div>
-      <footer className="modal-footer documentation-footer">
+      <footer className="modal-footer">
         <button type="button" className="secondary-button" disabled={busy} onClick={onClose}>Batal</button>
         <button type="button" className="primary-button" disabled={busy||!parsed||!confirmed} onClick={()=>void save()}>
           {working==="saving"?<><span className="button-spinner" aria-hidden="true"/>Menyimpan…</>:"Simpan"}

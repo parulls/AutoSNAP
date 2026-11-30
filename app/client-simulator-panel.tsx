@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Api, HistoryFilters, Item, Run, State } from "./model";
 import HistoryFilter from "./history-filter";
 import { rangeForPeriod } from "./history-period";
@@ -15,7 +16,7 @@ import { CLIENT_SIMULATOR_SCENARIOS, clientSimulatorScenario, presentScenarioExp
 import { evidencePdfFilenameForRun } from "./evidence-filename";
 import EvaluationNotice from "./evaluation-notice";
 import IconButton from "./icon-button";
-import PaginationBar, { PageSizeSelect } from "./pagination-bar";
+import { HistoryPager, HistoryToolbar, ResultSummary, pdfCountsOf } from "./testing-shared";
 
 const value=(row:Item|undefined,key:string)=>String(row?.data[key]??"");
 const fieldValue=(row:Item|undefined,key:string)=>value(row,key).trim();
@@ -141,7 +142,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
       const http=Number(customDraft.expectedHttpStatus);
       if(!["GET","POST","PUT","PATCH","DELETE","HEAD"].includes(method)){setError("Method HTTP Lainnya tidak valid.");return;}
       if(!path.startsWith("/")||path.startsWith("//")){setError("Service Endpoint Lainnya harus diawali /.");return;}
-      if(!(Number.isInteger(http)&&http>=100&&http<=599)){setError("Expected HTTP Status Lainnya wajib 100–599.");return;}
+      if(!(Number.isInteger(http)&&http>=100&&http<=599)){setError("Expected HTTP Status Lainnya wajib 100-599.");return;}
       if(customDraft.expectedCode.trim()&&!/^\d{7}$/.test(customDraft.expectedCode.trim())){setError("Expected SNAP Code Lainnya harus 7 digit.");return;}
     }
     if(!shownChannelId.trim()){setError("CHANNEL-ID wajib diisi. Form ASPI mengirim header ini.");return;}
@@ -218,7 +219,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
   const accessTokenUri=provider?joinEndpoint(value(provider,"baseUrl"),value(provider,"accessTokenUrl")||"/api/v1.0/access-token/b2b"):"—";
   const serviceUri=provider&&service?joinEndpoint(value(provider,"baseUrl"),value(service,"path")||value(service,"serviceUrl")):"—";
 
-  function countsOf(run:Run){const counts=object(run.request)&&object(run.request.pdfCounts)?run.request.pdfCounts:{};return {ready:Number(counts.ready??0),required:Number(counts.required??0)};}
+  function countsOf(run:Run){return pdfCountsOf(run);}
   function officialActivity(value:string){return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)||/^\d{4,18}$/.test(value);}
   function pendingEvidence(run:Run){return pdfsOf(run).filter(item=>officialActivity(item.activityId)&&!item.pdfReady);}
   async function retryEvidence(run:Run,activityId:string){
@@ -276,12 +277,10 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
   const historyRuns=historyData.runs.filter(r=>r.mode==="client_sim");
   // Session-only: Hasil Testing never falls back to History.
   const latest=resultId?historyRuns.find(run=>run.id===resultId)??state.runs.find(run=>run.id===resultId&&run.mode==="client_sim")??null:null;
-  const latestPdf=latest?countsOf(latest):{ready:0,required:0};
-
   return <div className="testing-page">
     <div className="testing-toolbar"><IconButton action="refresh" disabled={formLocked} onClick={()=>refreshPage().catch(error=>setError((error as Error).message))} title={refreshing?"Memuat...":"Refresh"} aria-label={refreshing?"Memuat":"Refresh"}/></div>
     <form className="card test-form" onSubmit={run}>
-      <div className="section-header"><div><h2>Form Testing</h2><p>Pilih User SNAP, penyedia, API Service, dan skenario.</p></div></div>
+      <div className="section-header"><div><h2>Form Testing</h2></div></div>
       <div className="form-grid">
         <label className="form-field"><span>User SNAP *</span><select required aria-label="User SNAP" disabled={formLocked} value={snapUserId} onChange={e=>setSnapUserId(e.target.value)}><option value="">Pilih User SNAP</option>{snapUsers.map(user=><option key={user.id} value={user.id}>{snapUserLabel(user)}</option>)}</select></label>
         <label className="form-field"><span>Penyedia Client Simulator *</span><select required aria-label="Penyedia Client Simulator" disabled={formLocked} value={providerId} onChange={e=>{const id=e.target.value;const nextProvider=providers.find(x=>x.id===id);setProviderId(id);setServiceId("");loadDefaults(nextProvider,undefined);}}><option value="">Pilih penyedia</option>{providers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
@@ -290,11 +289,15 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
           <option value="">Pilih Skenario</option>
           {CLIENT_SIMULATOR_SCENARIOS.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}
         </select>{scenarioError&&<small className="field-error" role="alert">{scenarioError}</small>}</label>
+        <label className="form-field wide">
+          <span>Nama layanan di portal ASPI</span>
+          <input readOnly aria-label="Nama layanan di portal ASPI" value={aspiServiceName} placeholder="Terisi otomatis setelah penyedia, API Service, dan skenario dipilih"/>
+          <small className="helper">Dipakai untuk mencocokkan hasil di portal ASPI. Nama disusun otomatis dari pilihan di atas.</small>
+        </label>
       </div>
       {provider&&!services.length&&<p className="helper">Penyedia ini belum mempunyai API Service. Tambahkan lewat Master Data → Detail Penyedia.{onOpenMasterData&&<> <button type="button" className="text-button" onClick={()=>onOpenMasterData(provider.id)}>Buka Detail Penyedia</button></>}</p>}
-      <label className="form-field wide"><span>Service Name ASPI</span><input readOnly aria-label="Service Name ASPI" value={aspiServiceName} placeholder="Pilih penyedia, API Service, dan skenario."/></label>
       {scenarioId==="CUSTOM"&&service&&<>
-        <h3>Konfigurasi Lainnya</h3>
+        <h3>Konfigurasi lainnya</h3>
         <div className="form-grid">
           <label className="form-field wide"><span>Nama Skenario *</span><input aria-label="Nama Skenario" disabled={formLocked} maxLength={120} value={customDraft.scenarioName} onChange={e=>setCustomDraft(old=>({...old,scenarioName:e.target.value}))}/></label>
           <label className="form-field"><span>HTTP Method *</span><select aria-label="HTTP Method Lainnya" disabled={formLocked} value={customDraft.method} onChange={e=>setCustomDraft(old=>({...old,method:e.target.value}))}><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option></select></label>
@@ -340,32 +343,19 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
       {!providers.length&&<p className="helper">Belum ada Penyedia. Tambahkan di Master Data → Penyedia Client Simulator.</p>}
     </form>
 
-    <section className="card response-card" aria-live="polite">
-      <div className="section-header"><div><h2>Hasil Testing</h2><p>{latest?new Date(latest.created_at).toLocaleString("id-ID"):"Hasil testing akan muncul setelah pengujian dijalankan."}</p></div>{latest&&<span className={`status-badge ${latest.status.toLowerCase()}`}>{latest.status}</span>}</div>
-      <div className="response-summary">
-        <div><span>HTTP Status</span><strong>{latest?.http_status??"—"}</strong></div>
-        <div><span>SNAP Code</span><strong>{latest?.response_code??"—"}</strong></div>
-        <div><span>PDF ASPI</span><strong>{latest?`${latestPdf.ready}/${latestPdf.required||"—"}`:"—"}</strong></div>
-      </div>
-      <EvaluationNotice run={latest}/>
-      <pre className="response-code">{JSON.stringify(latest?.response??{message:"Hasil testing akan muncul setelah pengujian dijalankan."},null,2)}</pre>
-      {latest&&<div className="inline-actions">
+    <ResultSummary latest={latest} notice={<EvaluationNotice run={latest}/>} actions={latest?<div className="inline-actions">
         <IconButton action="detail" onClick={()=>setSelectedRun(latest)}/>
         {pdfsOf(latest).some(item=>item.pdfReady)&&<IconButton action="preview" onClick={()=>{const evidence=pdfsOf(latest).find(item=>item.pdfReady);if(evidence)openPdfPreview(latest,evidence.activityId,evidence.fileName);}}/>}
         {pendingEvidence(latest).map(item=><button type="button" className="secondary-button" key={item.activityId} disabled={formLocked||reprocessingId===`${latest.id}:${item.activityId}`} onClick={()=>void retryEvidence(latest,item.activityId)}>{reprocessingId===`${latest.id}:${item.activityId}`?"Mengambil bukti...":"Proses Ulang Bukti"}</button>)}
-      </div>}
-    </section>
+      </div>:undefined}/>
 
     {progress&&<TestingProgress product="Client Simulator" progress={progress} running={running} formReady={!running} onCancel={async()=>{await api("cancelRun",{id:progressIdRef.current});}} onClose={()=>setProgress(null)} onRetryEvidence={undefined}/>}
 
     <section className="card history-card">
       <div className="section-header"><div><h2>History Testing</h2></div>
-        <div className="history-toolbar">
-          <label className="search-box"><input aria-label="Cari history" value={historyQuery} onChange={e=>{setHistoryQuery(e.target.value);setOffset(0);}} placeholder="Cari penyedia, service, status..."/></label>
-          <PageSizeSelect pageSize={pageSize} busy={historyData.loading} onPageSizeChange={size=>{setPageSize(size);setOffset(0);}}/>
-        </div>
+        <HistoryToolbar query={historyQuery} onQuery={value=>{setHistoryQuery(value);setOffset(0);}} loading={historyData.loading} placeholder="Cari penyedia, service, status..."/>
       </div>
-      <HistoryFilter value={historyRange} onChange={range=>{setHistoryRange(range);setOffset(0);}} filters={historyFilters} onFiltersChange={next=>{setHistoryFilters(next);setOffset(0);}} isAdmin={canViewAll}/>
+      <HistoryFilter value={historyRange} onChange={range=>{setHistoryRange(range);setOffset(0);}} filters={historyFilters} onFiltersChange={next=>{setHistoryFilters(next);setOffset(0);}} isAdmin={canViewAll} pageSize={pageSize} pageSizeBusy={historyData.loading} onPageSizeChange={size=>{setPageSize(size);setOffset(0);}}/>
       <div className="table-wrap" aria-busy={historyData.loading}><table><thead><tr><th>WAKTU</th>{canViewAll&&<th>PELAKSANA</th>}<th>SERVICE / PENYEDIA</th><th>STATUS</th><th>HTTP / PDF</th><th>DURASI</th><th>AKSI</th></tr></thead>
         <tbody>{historyRuns.map(run=>{
           const name=object(run.request)?String(run.request.activityName??""):"";
@@ -387,11 +377,11 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
           </tr>;
         })}</tbody>
       </table>{!historyRuns.length&&<p className="empty-note">{historyData.loading?"Memuat history…":"Belum ada history yang cocok."}</p>}</div>
-      <PaginationBar page={Math.floor(offset/pageSize)+1} pageSize={pageSize} total={historyData.total} busy={historyData.loading} onPageChange={page=>setOffset((page-1)*pageSize)}/>
+      <HistoryPager offset={offset} pageSize={pageSize} total={historyData.total} loading={historyData.loading} onOffset={setOffset}/>
     </section>
 
     {preview&&<PdfPreview runId={preview.runId} activityId={preview.activityId} fileName={preview.fileName} confirmCrossUser={preview.confirmCrossUser===true} onClose={()=>setPreview(null)}/>}
-    {testingError&&<div className="modal-backdrop error-layer"><section className="card edit-modal error-dialog" role="alertdialog" aria-modal="true" aria-labelledby="sim-error-title"><div className="modal-header"><div><h2 id="sim-error-title">{testingError.summary}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" onClick={()=>setTestingError(null)}><UiIcon name="close"/></button></div><div className="modal-body"><dl><div><dt>Detail</dt><dd>{testingError.technical}</dd></div><div><dt>Saran</dt><dd>{testingError.suggestion}</dd></div></dl></div></section></div>}
+    {testingError&&<div className="modal-backdrop error-layer"><section className="card edit-modal error-dialog" role="alertdialog" aria-modal="true" aria-labelledby="sim-error-title"><div className="modal-header"><div><h2 id="sim-error-title">{testingError.summary}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" onClick={()=>setTestingError(null)}><UiIcon name="close"/></button></div><div className="modal-body"><dl><div><dt>Penjelasan</dt><dd>{testingError.technical}</dd></div><div><dt>Saran</dt><dd>{testingError.suggestion}</dd></div></dl></div><div className="modal-footer"><button type="button" className="secondary-button" onClick={()=>setTestingError(null)}>Tutup</button></div></section></div>}
     {selectedRun&&<ClientSimulatorDetailModal
       run={selectedRun}
       running={running}
@@ -421,7 +411,7 @@ function ClientSimulatorDetailModal({run,running,reprocessingId,downloadingId,on
   const baselineCode=object(baseline)?String(baseline.responseCode??""):"";
   const errors=request&&Array.isArray(request.evidenceErrors)?request.evidenceErrors:[];
   const activityIds=pdfs.filter(item=>officialActivity(item.activityId)).map(item=>item.activityId);
-  return <div className="modal-backdrop" onClick={event=>{if(event.target===event.currentTarget)onClose();}}><div className="card edit-modal run-modal" role="dialog" aria-modal="true" aria-labelledby="sim-detail-title" onClick={event=>event.stopPropagation()}>
+  return createPortal(<div className="modal-backdrop" onClick={event=>{if(event.target===event.currentTarget)onClose();}}><div className="card edit-modal run-modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="sim-detail-title" onClick={event=>event.stopPropagation()}>
     <div className="modal-header"><div><h2 id="sim-detail-title">Detail</h2><p>{title}</p></div><button type="button" className="close-button" aria-label="Tutup" onClick={onClose}><UiIcon name="close"/></button></div>
     <div className="modal-body">
       <EvaluationNotice run={run}/>
@@ -439,10 +429,9 @@ function ClientSimulatorDetailModal({run,running,reprocessingId,downloadingId,on
         </dl>
       </section>
       {errors.length>0&&<div className="validation-box"><strong>Bukti belum tersedia</strong><p>{errors.map(item=>typeof item==="string"?item:object(item)?String(item.error??""):"").filter(Boolean).join(" · ")}</p></div>}
-      <div className="inline-actions">{pending.map(item=><button type="button" className="secondary-button" key={item.activityId} disabled={running||!!reprocessingId} onClick={()=>onRetryEvidence(item.activityId)}>{reprocessingId===`${run.id}:${item.activityId}`?"Mengambil bukti...":"Proses Ulang Bukti"}</button>)}{pdfs.filter(item=>item.pdfReady&&officialActivity(item.activityId)).map(item=><IconButton action="preview" key={`pv-${item.activityId}`} disabled={!!downloadingId} onClick={()=>onPreview(item.activityId,item.fileName)}/>)}{pdfs.filter(item=>item.pdfReady&&officialActivity(item.activityId)).map(item=><IconButton action="download" key={`dl-${item.activityId}`} disabled={downloadingId===`${run.id}:${item.activityId}`} onClick={()=>onDownloadPdf(item.activityId,item.fileName)} title={downloadingId===`${run.id}:${item.activityId}`?"Mengunduh...":"Download PDF"} aria-label={downloadingId===`${run.id}:${item.activityId}`?"Mengunduh":"Download PDF"}/>)}</div>
-      <details className="json-fold"><summary>Request JSON</summary><pre className="snippet-code">{JSON.stringify(run.request,null,2)}</pre></details>
-      <details className="json-fold"><summary>Response JSON</summary><pre className="snippet-code">{JSON.stringify(run.response,null,2)}</pre></details>
+      <details className="json-fold" open><summary>Request JSON</summary><pre className="snippet-code">{JSON.stringify(run.request,null,2)}</pre></details>
+      <details className="json-fold" open><summary>Response JSON</summary><pre className="snippet-code">{JSON.stringify(run.response,null,2)}</pre></details>
     </div>
-    <div className="modal-footer"><button type="button" className="primary-button" onClick={onDownloadJson}>Download JSON</button></div>
-  </div></div>;
+    <div className="modal-footer"><div className="inline-actions">{pending.map(item=><button type="button" className="secondary-button" key={item.activityId} disabled={running||!!reprocessingId} onClick={()=>onRetryEvidence(item.activityId)}>{reprocessingId===`${run.id}:${item.activityId}`?"Mengambil bukti...":"Proses Ulang Bukti"}</button>)}{pdfs.filter(item=>item.pdfReady&&officialActivity(item.activityId)).map(item=><IconButton action="preview" key={`pv-${item.activityId}`} disabled={!!downloadingId} onClick={()=>onPreview(item.activityId,item.fileName)}/>)}{pdfs.filter(item=>item.pdfReady&&officialActivity(item.activityId)).map(item=><IconButton action="download" key={`dl-${item.activityId}`} disabled={downloadingId===`${run.id}:${item.activityId}`} onClick={()=>onDownloadPdf(item.activityId,item.fileName)} title={downloadingId===`${run.id}:${item.activityId}`?"Mengunduh...":"Download PDF"} aria-label={downloadingId===`${run.id}:${item.activityId}`?"Mengunduh":"Download PDF"}/>)}</div><button type="button" className="secondary-button" onClick={onClose}>Tutup</button><button type="button" className="primary-button" onClick={onDownloadJson}>Download JSON</button></div>
+  </div></div>, document.body);
 }

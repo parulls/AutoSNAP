@@ -1,5 +1,7 @@
 "use client";
 
+import { ChevronLeft, ChevronRight } from "lucide-react";
+
 type Props = {
   page: number;
   pageSize: number;
@@ -20,7 +22,7 @@ function pageWindow(current: number, pages: number) {
   return out;
 }
 
-/** Bottom navigation only — page size belongs in the table toolbar. */
+/** Bottom navigation only — page size belongs in the table toolbar / filter row. */
 export default function PaginationBar({ page, pageSize, total, busy = false, onPageChange }: Props) {
   const pages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
   const current = Math.min(Math.max(1, page), pages);
@@ -29,9 +31,17 @@ export default function PaginationBar({ page, pageSize, total, busy = false, onP
   const window = pageWindow(current, pages);
   return (
     <div className="pagination-bar" role="navigation" aria-label="Navigasi halaman">
-      <span className="pagination-meta">{total ? `${from}–${to} dari ${total}` : "0 data"}</span>
+      <span className="pagination-meta">{total ? `${from}-${to} dari ${total}` : "0 data"}</span>
       <div className="pagination-controls">
-        <button type="button" className="secondary-button pagination-nav" disabled={busy || current <= 1} onClick={() => onPageChange(current - 1)} aria-label="Halaman sebelumnya">‹</button>
+        <button
+          type="button"
+          className="secondary-button pagination-nav"
+          disabled={busy || current <= 1}
+          onClick={() => onPageChange(current - 1)}
+          aria-label="Halaman sebelumnya"
+        >
+          <ChevronLeft size={16} strokeWidth={1.75} absoluteStrokeWidth aria-hidden="true" />
+        </button>
         {window.map((item, index) =>
           item === "gap"
             ? <span key={`gap-${index}`} className="pagination-gap" aria-hidden="true">…</span>
@@ -45,7 +55,15 @@ export default function PaginationBar({ page, pageSize, total, busy = false, onP
               onClick={() => onPageChange(item)}
             >{item}</button>,
         )}
-        <button type="button" className="secondary-button pagination-nav" disabled={busy || current >= pages} onClick={() => onPageChange(current + 1)} aria-label="Halaman berikutnya">›</button>
+        <button
+          type="button"
+          className="secondary-button pagination-nav"
+          disabled={busy || current >= pages}
+          onClick={() => onPageChange(current + 1)}
+          aria-label="Halaman berikutnya"
+        >
+          <ChevronRight size={16} strokeWidth={1.75} absoluteStrokeWidth aria-hidden="true" />
+        </button>
       </div>
     </div>
   );

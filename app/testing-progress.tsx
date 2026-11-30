@@ -5,7 +5,48 @@ import UiIcon from "./ui-icon";
 
 export type ProgressStep={stage:string;status:string;detail?:string;at?:string};
 export type TestProgress={status:string;stage:string;steps:ProgressStep[]};
-const labels:Record<string,string>={preparing:"Persiapan",signature_auth:"Signature Authentication",access_token:"Access Token",customer_token:"Customer Token B2B2C",signature_service:"Signature Service",api_request:"Request API",duplicate_baseline:"Baseline Bank",duplicate_seed:"Baseline Bank",duplicate_prove:"Verifikasi Duplikat",registration:"Registrasi",evaluation:"Validasi",finalizing:"Finalisasi",save_result:"Save Result",save_redirect:"Verifikasi Redirect",activity_id:"Identifikasi Activity ID",pdf_download:"Download PDF ASPI",pdf_store:"Simpan PDF",pdf_reprocessing:"Proses Ulang Bukti",evidence:"Bukti PDF ASPI",cancelling:"Pembatalan",finished:"Selesai"};
+
+/** Label tahap untuk pengguna operasional — hindari jargon teknis. */
+const stageLabels:Record<string,string>={
+  preparing:"Menyiapkan pengujian",
+  signature_auth:"Memeriksa tanda tangan autentikasi",
+  access_token:"Mengambil akses token",
+  customer_token:"Mengambil token nasabah (B2B2C)",
+  signature_service:"Menyiapkan tanda tangan layanan",
+  api_request:"Mengirim permintaan ke layanan",
+  duplicate_baseline:"Menyiapkan data pembanding di bank",
+  duplicate_seed:"Menyiapkan data pembanding di bank",
+  duplicate_prove:"Memeriksa transaksi duplikat",
+  registration:"Mendaftarkan permintaan",
+  evaluation:"Memeriksa hasil respons",
+  finalizing:"Menyelesaikan pengujian",
+  save_result:"Menyimpan hasil pengujian",
+  save_redirect:"Memeriksa pengalihan setelah simpan",
+  activity_id:"Mencari identitas aktivitas ASPI",
+  pdf_download:"Mengunduh bukti PDF dari ASPI",
+  pdf_store:"Menyimpan bukti PDF",
+  pdf_reprocessing:"Mengambil ulang bukti PDF",
+  evidence:"Menyiapkan bukti PDF ASPI",
+  cancelling:"Membatalkan pengujian",
+  finished:"Pengujian selesai",
+};
+
+const statusLabels:Record<string,string>={
+  running:"Sedang berjalan",
+  completed:"Berhasil",
+  failed:"Gagal",
+  cancelled:"Dibatalkan",
+  cancel_requested:"Sedang dibatalkan",
+  pending:"Menunggu",
+  skipped:"Dilewati",
+  passed:"Lulus",
+  passed_http:"HTTP sesuai",
+  not_evaluated:"Belum dinilai",
+  unknown:"Belum diketahui",
+};
+
+function stageLabel(stage:string){return stageLabels[stage]??stage.replaceAll("_"," ");}
+function statusLabel(status:string){return statusLabels[status]??status.replaceAll("_"," ");}
 
 type Props={
   progress:TestProgress;
@@ -22,18 +63,21 @@ export default function TestingProgress({progress,running,formReady,accountBusy=
   const end=useRef<HTMLDivElement>(null),[cancelRequested,setCancelRequested]=useState(false),[cancelError,setCancelError]=useState("");
   const stopping=cancelRequested&&running;
   const ownActive=running||progress.status==="cancel_requested";
-  // Tutup hanya setelah proses milik kita selesai. Jika form masih terkunci oleh proses ASPI lain, izinkan Tutup
-  // tetapi jangan klaim "form siap" — tampilkan penyebab sebenarnya.
   const canClose=!ownActive;
   const statusText=ownActive
-    ?(stopping||progress.status==="cancel_requested"?"Menghentikan proses…":progress.stage==="finalizing"?"Menyelesaikan dan melepaskan sesi ASPI…":"Proses berjalan")
+    ?(stopping||progress.status==="cancel_requested"
+      ?"Sedang menghentikan pengujian…"
+      :progress.stage==="finalizing"
+        ?"Menyelesaikan pengujian dan melepas sesi portal…"
+        :"Pengujian sedang berlangsung")
     :progress.status==="unknown"
-      ?"Status belum dapat dipastikan"
+      ?"Status pengujian belum dapat dipastikan"
       :formReady
-        ?"Proses selesai - form siap digunakan."
+        ?"Pengujian selesai. Formulir siap dipakai lagi."
         :accountBusy
-          ?"Pengujian selesai, tetapi form masih terkunci karena akun ASPI dipakai proses lain."
-          :`Menunggu form ${product} siap digunakan kembali…`;
+          ?"Pengujian selesai, tetapi formulir masih terkunci karena akun portal sedang dipakai proses lain."
+          :`Menunggu formulir ${product} siap dipakai kembali…`;
+
   useEffect(()=>{end.current?.scrollIntoView({block:"nearest"});},[progress.steps.length,cancelError,statusText]);
   useEffect(()=>{
     const onKey=(event:KeyboardEvent)=>{
@@ -44,25 +88,44 @@ export default function TestingProgress({progress,running,formReady,accountBusy=
     window.addEventListener("keydown",onKey,true);
     return ()=>window.removeEventListener("keydown",onKey,true);
   },[canClose,onClose]);
+
   async function cancel(){setCancelRequested(true);setCancelError("");try{await onCancel();}catch(error){setCancelError((error as Error).message);setCancelRequested(false);}}
+
   return <div className="modal-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!canClose){event.preventDefault();event.stopPropagation();}}} onClick={event=>{if(event.target===event.currentTarget){if(!canClose){event.preventDefault();return;}onClose();}}}>
-    <section className="card testing-terminal-modal" role="dialog" aria-modal="true" aria-labelledby="terminal-title" onClick={event=>event.stopPropagation()}>
-      <div className="section-header modal-header">
-        <div><h2 id="terminal-title">Log Testing</h2><p>{statusText}</p></div>
-        <button type="button" className="close-button" onClick={onClose} disabled={!canClose} aria-label="Tutup" title={canClose?(formReady?"Tutup":"Tutup log (form masih terkunci)"):"Tidak dapat ditutup selama pengujian berjalan"}><UiIcon name="close"/></button>
+    <section className="card edit-modal testing-terminal-modal run-modal" role="dialog" aria-modal="true" aria-labelledby="terminal-title" onClick={event=>event.stopPropagation()}>
+      <div className="modal-header">
+        <div>
+          <h2 id="terminal-title">Proses pengujian</h2>
+          <p>{statusText}</p>
+        </div>
+        <button type="button" className="close-button" onClick={onClose} disabled={!canClose} aria-label="Tutup" title={canClose?(formReady?"Tutup":"Tutup jendela (formulir masih terkunci)"):"Tidak dapat ditutup selama pengujian berjalan"}><UiIcon name="close"/></button>
       </div>
-      <div className="testing-terminal" role="log" aria-live="polite" aria-relevant="additions" tabIndex={0}>
-        <div className="terminal-heading">AutoSNAP - execution log</div>
-        {!progress.steps.length&&<div className="terminal-pending">Menunggu log backend…</div>}
-        {progress.steps.map((step,index)=><div key={`${index}-${step.at??""}`} className={`terminal-line ${step.status}`}><time>{step.at?new Date(step.at).toLocaleTimeString("id-ID",{timeZone:"Asia/Jakarta",hour12:false}):"--:--:--"}</time><span className="terminal-level">[{step.status.toUpperCase()}]</span><span>{labels[step.stage]??step.stage}{step.detail?` - ${step.detail}`:""}</span></div>)}
-        {cancelError&&<div className="terminal-line failed">[CANCEL ERROR] {cancelError}</div>}
-        {!ownActive&&accountBusy&&<div className="terminal-line failed">[LOCKED] Form {product} masih terkunci: akun ASPI yang sama sedang dipakai proses lain.</div>}
-        <div ref={end}/>
+      <div className="modal-body">
+        <div className="testing-terminal" role="log" aria-live="polite" aria-relevant="additions" tabIndex={0}>
+          <div className="terminal-heading">Catatan langkah pengujian</div>
+          {!progress.steps.length&&<div className="terminal-pending">Menunggu pembaruan proses…</div>}
+          {progress.steps.map((step,index)=>{
+            const time=step.at?new Date(step.at).toLocaleTimeString("id-ID",{timeZone:"Asia/Jakarta",hour12:false}):"--:--:--";
+            const detail=step.detail?.trim();
+            return <div key={`${index}-${step.at??""}`} className={`terminal-line ${step.status}`}>
+              <time>{time}</time>
+              <span className="terminal-level">{statusLabel(step.status)}</span>
+              <span>{stageLabel(step.stage)}{detail?` — ${detail}`:""}</span>
+            </div>;
+          })}
+          {cancelError&&<div className="terminal-line failed"><span className="terminal-level">Gagal</span><span>Pembatalan tidak berhasil — {cancelError}</span></div>}
+          {!ownActive&&accountBusy&&<div className="terminal-line failed"><span className="terminal-level">Terkunci</span><span>Formulir {product} masih terkunci karena akun portal yang sama sedang dipakai proses lain.</span></div>}
+          <div ref={end}/>
+        </div>
       </div>
-      <div className="terminal-actions">
+      <div className="modal-footer terminal-actions">
         {ownActive
-          ?<><span>Request yang sudah terkirim tetap tercatat.</span><button type="button" className="danger-button" disabled={stopping||progress.status==="cancel_requested"} onClick={()=>void cancel()}>{stopping||progress.status==="cancel_requested"?"Menghentikan…":"Cancel Testing"}</button></>
-          :<>{onRetryEvidence&&formReady&&<button type="button" className="secondary-button" onClick={()=>void onRetryEvidence()}>Proses Ulang Bukti</button>}{!canClose&&<span>{`Menunggu form ${product} siap digunakan kembali…`}</span>}<span>{formReady?"Log tersimpan pada detail History Testing.":accountBusy?"Form belum siap: akun ASPI dipakai proses lain.":"Menunggu pelepasan sesi ASPI…"}</span></>}
+          ?<><span>Permintaan yang sudah terkirim tetap tercatat di riwayat.</span><button type="button" className="danger-button" disabled={stopping||progress.status==="cancel_requested"} onClick={()=>void cancel()}>{stopping||progress.status==="cancel_requested"?"Menghentikan…":"Batalkan pengujian"}</button></>
+          :<>
+            {onRetryEvidence&&formReady&&<button type="button" className="secondary-button" onClick={()=>void onRetryEvidence()}>Ambil ulang bukti</button>}
+            {!canClose&&<span>{`Menunggu formulir ${product} siap dipakai kembali…`}</span>}
+            <span>{formReady?"Catatan tersimpan di detail riwayat pengujian.":accountBusy?"Formulir belum siap: akun portal sedang dipakai proses lain.":"Menunggu sesi portal dilepas…"}</span>
+          </>}
       </div>
     </section>
   </div>;

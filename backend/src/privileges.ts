@@ -6,10 +6,11 @@ export const privilegeKeys=[
   "master_data",
   "user_management",
   "history_all",
+  "api_workspace",
 ] as const;
 export type PrivilegeKey=typeof privilegeKeys[number];
 export type AccountRole="admin"|"petugas";
-export type ModuleName="dashboard"|"dev_site"|"client_simulator"|"master_data"|"user_management"|"history";
+export type ModuleName="dashboard"|"dev_site"|"client_simulator"|"master_data"|"user_management"|"history"|"api_workspace";
 export type ModuleAction="view"|"create"|"update"|"delete"|"run"|"evidence"|"manage"|"view_all";
 
 const defaultPrivileges:PrivilegeKey[]=["dashboard","dev_site","client_simulator"];
@@ -30,6 +31,7 @@ const legacyModule:Record<string,PrivilegeKey>={
   user_management_update:"user_management",
   user_management_delete:"user_management",
   history_all:"history_all",
+  api_workspace:"api_workspace",
 };
 
 /** `tester` is the legacy stored value for petugas. Privileges are not derived from the label. */
@@ -86,4 +88,5 @@ export const privilegeLabels:Record<PrivilegeKey,string>={
   master_data:"Master Data",
   user_management:"User Management",
   history_all:"History Semua Pengguna",
+  api_workspace:"API Workspace",
 };
