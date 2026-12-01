@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import UiIcon from "./ui-icon";
+import ModalBackButton from "./modal-back";
 
 /** Preview only for official ASPI evidence PDFs (requires activityId). */
 export default function PdfPreview({runId,activityId,fileName,onClose,confirmCrossUser=false}:{runId:string;activityId:string;fileName:string;onClose:()=>void;confirmCrossUser?:boolean}){
@@ -16,8 +17,8 @@ export default function PdfPreview({runId,activityId,fileName,onClose,confirmCro
     }catch(cause){if(active)setError(cause instanceof Error?cause.message:"PDF gagal dimuat.");}})();
     return()=>{active=false;controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl);};
   },[runId,activityId,confirmCrossUser]);
-  return <dialog ref={dialog} onCancel={onClose} aria-labelledby="pdf-preview-title" className="app-dialog dialog-xl">
-    <div className="modal-header"><div><h2 id="pdf-preview-title">Preview PDF</h2><p>{fileName}</p></div>
+  return <dialog ref={dialog} onCancel={event=>{event.preventDefault();onClose();}} aria-labelledby="pdf-preview-title" className="app-dialog dialog-xl">
+    <div className="modal-header"><ModalBackButton onClick={onClose}/><div><h2 id="pdf-preview-title">Preview PDF</h2><p>{fileName}</p></div>
       <div className="inline-actions">{url&&<a className="text-button" href={url} download={fileName}>Download PDF</a>}
         <button type="button" className="close-button" aria-label="Tutup" title="Tutup" onClick={onClose}><UiIcon name="close"/></button>
       </div>

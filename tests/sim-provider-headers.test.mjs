@@ -4,7 +4,7 @@ const { RunEvidenceService } = __requireHttp("../backend/dist/run-evidence.js");
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync, randomBytes } from "node:crypto";
 
 const require = createRequire(import.meta.url);
 const { DatabaseService } = require("../backend/dist/database.service.js");
@@ -58,10 +58,23 @@ const baseProvider = {
 
 test("sim_provider save requires CHANNEL-ID, X-DEVICE-ID, and valid X-PARTNER-ID like Dev Site headers", async () => {
   await withController(async (call, db) => {
-    const optionalPrivateKey = await call("save", { ...baseProvider, name: "Tanpa key saat setup", data: { ...baseProvider.data, clientId: "client-optional", partnerId: "9295", privateKey: "" } });
-    assert.equal(optionalPrivateKey.status, 200, "Private Key PEM is optional while saving the provider");
-    const storedOptional = await db.one("SELECT data FROM autosnap_records WHERE id=$1", [optionalPrivateKey.body.id]);
-    assert.equal(storedOptional.data.privateKey, undefined);
+    const missingKey = await call("save", { ...baseProvider, data: { ...baseProvider.data, privateKey: "" } });
+    assert.equal(missingKey.status, 400);
+    assert.match(missingKey.body.error, /Private Key PEM/);
+    const hitApi = { ...baseProvider.data, signatureAccessTokenMode: "HIT_API", signatureAccessTokenUrl: "/signature-auth" };
+    const invalidHit = await call("save", { ...baseProvider, data: { ...hitApi, signatureAuthPrivateKey: "invalid" } });
+    assert.equal(invalidHit.status, 400);
+    const missingHitKey = await call("save", { ...baseProvider, data: hitApi });
+    assert.equal(missingHitKey.status, 400);
+    assert.match(missingHitKey.body.error, /Private Key/);
+    const pkcs8 = createPrivateKey(privateKey).export({ type: "pkcs8", format: "der" }).toString("base64");
+    const pkcs1 = createPrivateKey(privateKey).export({ type: "pkcs1", format: "der" }).toString("base64");
+    assert.notEqual(pkcs8, pkcs1);
+    const hitSaved = await call("save", { ...baseProvider, name: "Bank HIT", data: { ...hitApi, clientId: "client-hit", partnerId: "9297", signatureAuthPrivateKey: pkcs8 } });
+    assert.equal(hitSaved.status, 200);
+    const { decrypt } = require("../backend/dist/security.js");
+    const hitRow = await db.one("SELECT data FROM autosnap_records WHERE id=$1", [hitSaved.body.id]);
+    assert.equal(decrypt(hitRow.data.signatureAuthPrivateKey), pkcs8);
 
     const missingChannel = await call("save", { ...baseProvider, data: { ...baseProvider.data, channelId: "" } });
     assert.equal(missingChannel.status, 400);
@@ -87,6 +100,18 @@ test("sim_provider save requires CHANNEL-ID, X-DEVICE-ID, and valid X-PARTNER-ID
     assert.equal(stored.data.channelId, "0001");
     assert.equal(stored.data.deviceId, "device-1");
 
+    const pkcs1Full = createPrivateKey(privateKey).export({ type: "pkcs1", format: "der" }).toString("base64");
+    const cutOff = await call("save", { ...baseProvider, name: "Bank cut", data: { ...hitApi, clientId: "client-cut", partnerId: "9298", privateKey: "", signatureAuthPrivateKey: pkcs1Full.slice(0, 50) } });
+    assert.equal(cutOff.status, 400);
+    assert.match(cutOff.body.error, /terpotong/);
+    const completed = await call("save", { ...baseProvider, id: ok.body.id, data: { ...baseProvider.data, privateKey: "", signatureAccessTokenMode: "HIT_API", signatureAccessTokenUrl: "/signature-auth", signatureAuthPrivateKey: pkcs1Full.slice(0, 50) } });
+    assert.equal(completed.status, 200);
+    const completedRow = await db.one("SELECT data FROM autosnap_records WHERE id=$1", [ok.body.id]);
+    assert.equal(decrypt(completedRow.data.signatureAuthPrivateKey), pkcs1Full);
+    assert.equal(completedRow.data.privateKey, stored.data.privateKey);
+    const retained = await call("save", { ...baseProvider, id: ok.body.id, data: { ...baseProvider.data, privateKey: "" } });
+    assert.equal(retained.status, 200);
+    assert.equal((await db.one("SELECT data FROM autosnap_records WHERE id=$1", [ok.body.id])).data.privateKey, stored.data.privateKey);
     const duplicate = await call("save", { ...baseProvider, name: "Bank lain", data: { ...baseProvider.data, clientId: "client-2" } });
     assert.equal(duplicate.status, 409);
     assert.match(duplicate.body.error, /X-PARTNER-ID sudah dipakai/);

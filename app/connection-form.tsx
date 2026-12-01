@@ -4,6 +4,7 @@ import { FormEvent, useState } from "react";
 import type { Item } from "./model";
 import PasswordInput from "./password-input";
 import UiIcon from "./ui-icon";
+import ModalBackButton from "./modal-back";
 
 type Result=Record<string,unknown>;
 type Props={client?:Item;environment?:Item;user?:Item;users?:Item[];api:(action:string,payload:Result)=>Promise<Result>;reload:()=>Promise<void>;onSaved:(result:Result)=>void;onClose:()=>void;nested?:boolean};
@@ -30,20 +31,20 @@ export default function ConnectionForm({client,environment,user,users=[],api,rel
     }catch(e){setError((e as Error).message);}finally{setBusy(false);}
   }
   return <div className={`modal-backdrop${nested?" nested":""}`}><form className="card edit-modal" onSubmit={save} aria-label="Dev Site Client" aria-modal="true" role="dialog">
-    <div className="modal-header"><div><h2>{environment?"Edit":"Tambah"} Dev Site Client</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={onClose}><UiIcon name="close"/></button></div>
+    <div className="modal-header"><ModalBackButton onClick={onClose} disabled={busy}/><div><h2>{environment?"Edit":"Tambah"} Dev Site Client</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={onClose}><UiIcon name="close"/></button></div>
     <div className="modal-body">
       {error&&<div className="form-error" role="alert">{error}</div>}
       <div className="form-grid">
         <label className="form-field"><span>User SNAP *</span><select required value={form.userId} onChange={e=>set("userId",e.target.value)}><option value="">Pilih User SNAP</option>{users.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
         <label className="form-field"><span>Nama Dev Site Client *</span><input required maxLength={120} value={form.name} onChange={e=>set("name",e.target.value)}/></label>
         {field("clientId","Client ID *")}
-        {field("clientSecret","Client Secret",false,true)}
-        {field("privateKey","Private Key",true)}
         <label className="form-field"><span>CHANNEL-ID *</span><input required maxLength={5} value={form.channelId} onChange={e=>set("channelId",e.target.value)}/></label>
         <label className="form-field"><span>Sumber X-PARTNER-ID</span><select value={form.partnerIdSource} onChange={e=>set("partnerIdSource",e.target.value)}><option value="client_id">Mengikuti Client ID</option><option value="custom">Custom</option></select></label>
         {form.partnerIdSource==="custom"&&field("partnerId","X-PARTNER-ID *")}
       </div>
-      <details className="advanced-settings"><summary>Header opsional</summary><div className="form-grid">
+      <details className="advanced-settings"><summary>Kredensial dan header opsional</summary><div className="form-grid">
+        {field("clientSecret","Client Secret",false,true)}
+        {field("privateKey","Private Key",true)}
         {field("deviceId","X-DEVICE-ID")}
         {field("origin","ORIGIN")}
         {field("ipAddress","X-IP-ADDRESS")}

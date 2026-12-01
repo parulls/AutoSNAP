@@ -79,6 +79,10 @@ export async function updateAccount(db:DatabaseService,input:Record<string,unkno
     const email=input.email===undefined?row!.email:String(input.email).trim().toLowerCase();
     if(!/^\S+@\S+\.\S+$/.test(email)||email.length>254)fail("Email akun AutoSNAP harus valid.");
     if(rows.some(item=>item.id!==id&&item.email.toLowerCase()===email))fail("Email sudah dipakai.",409);
+    const username=input.username===undefined?row!.username:String(input.username).trim().toLowerCase();
+    if(!/^[a-z0-9][a-z0-9._-]{2,39}$/.test(username))fail("Username 3–40 karakter: huruf, angka, titik, garis bawah, atau tanda hubung.");
+    if(rows.some(item=>item.id!==id&&item.username.toLowerCase()===username))fail("Username sudah dipakai.",409);
+    const name=input.name===undefined?row!.name:String(input.name).trim().slice(0,120)||username;
     let privileges=normalizedPrivileges(row!.privileges,role);
     if(input.privileges!==undefined){
       const next=assertAssignablePrivileges(current,input.privileges);
@@ -89,7 +93,7 @@ export async function updateAccount(db:DatabaseService,input:Record<string,unkno
         privileges=next;
       }
     }
-    await query("UPDATE autosnap_users SET role=$1,active=$2,email=$3,privileges=$4::jsonb WHERE id=$5",[role,active,email,JSON.stringify(privileges),id]);
+    await query("UPDATE autosnap_users SET role=$1,active=$2,email=$3,username=$4,name=$5,privileges=$6::jsonb WHERE id=$7",[role,active,email,username,name,JSON.stringify(privileges),id]);
     if(!active||role!==stored)await query("DELETE FROM autosnap_sessions WHERE user_id=$1",[id]);
     if(input.password){
       const password=String(input.password);
@@ -101,4 +105,24 @@ export async function updateAccount(db:DatabaseService,input:Record<string,unkno
       await query("DELETE FROM autosnap_sessions WHERE user_id=$1",[id]);
     }
   });
+}
+
+export async function accountInsight(db: DatabaseService, rawId: unknown) {
+  const id = String(rawId ?? "").trim();
+  if (!/^[0-9a-f-]{36}$/i.test(id)) fail("Akun tidak ditemukan.", 404);
+  const account = await db.one("SELECT id FROM autosnap_users WHERE id=$1", [id]);
+  if (!account) fail("Akun tidak ditemukan.", 404);
+  const now = new Date().toISOString();
+  const [summary, services, sessions, audit] = await Promise.all([
+    db.one<{total:number;passed:number;failed:number;completed:number;errors:number;cancelled:number;running:number;dev:number;simulator:number;workspace:number}>("SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE UPPER(status)='PASSED')::int AS passed,COUNT(*) FILTER (WHERE UPPER(status)='FAILED')::int AS failed,COUNT(*) FILTER (WHERE UPPER(status)='COMPLETED')::int AS completed,COUNT(*) FILTER (WHERE UPPER(status) IN ('AUTOMATION_ERROR','VALIDATION_ERROR'))::int AS errors,COUNT(*) FILTER (WHERE UPPER(status)='CANCELLED')::int AS cancelled,COUNT(*) FILTER (WHERE UPPER(status)='RUNNING')::int AS running,COUNT(*) FILTER (WHERE mode<>'mock' AND mode<>'client_sim' AND mode<>'api_workspace')::int AS dev,COUNT(*) FILTER (WHERE mode='client_sim')::int AS simulator,COUNT(*) FILTER (WHERE mode='api_workspace')::int AS workspace FROM autosnap_runs WHERE operator_id=$1", [id]),
+    db.query<{name:string;mode:string;total:number}>("SELECT COALESCE(NULLIF(request_json->'context'->>'service',''), NULLIF(notes,''), 'Tanpa nama') AS name, mode, COUNT(*)::int AS total FROM autosnap_runs WHERE operator_id=$1 GROUP BY 1, 2 ORDER BY total DESC, name ASC LIMIT 8", [id]),
+    db.query<{expires_at:string}>("SELECT expires_at FROM autosnap_sessions WHERE user_id=$1 AND expires_at>$2 ORDER BY expires_at DESC LIMIT 10", [id, now]),
+    db.query<{created_at:string;action:string;detail:unknown;actor_name:string;actor_username:string}>("SELECT a.created_at,a.action,a.detail,COALESCE(u.name,'Sistem') AS actor_name,COALESCE(u.username,'-') AS actor_username FROM autosnap_audit_log a LEFT JOIN autosnap_users u ON u.id=a.actor_id WHERE a.target_kind='user' AND a.target_id=$1 ORDER BY a.created_at DESC LIMIT 20", [id]),
+  ]);
+  return {
+    summary: summary ?? { total: 0, passed: 0, failed: 0, completed: 0, errors: 0, cancelled: 0, running: 0, dev: 0, simulator: 0, workspace: 0 },
+    services,
+    sessions: sessions.map(row => ({ expiresAt: row.expires_at })),
+    audit,
+  };
 }

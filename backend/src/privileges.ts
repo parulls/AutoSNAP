@@ -9,7 +9,7 @@ export const privilegeKeys=[
   "api_workspace",
 ] as const;
 export type PrivilegeKey=typeof privilegeKeys[number];
-export type AccountRole="admin"|"petugas";
+export type AccountRole="admin"|"petugas"|string;
 export type ModuleName="dashboard"|"dev_site"|"client_simulator"|"master_data"|"user_management"|"history"|"api_workspace";
 export type ModuleAction="view"|"create"|"update"|"delete"|"run"|"evidence"|"manage"|"view_all";
 
@@ -34,18 +34,21 @@ const legacyModule:Record<string,PrivilegeKey>={
   api_workspace:"api_workspace",
 };
 
-/** `tester` is the legacy stored value for petugas. Privileges are not derived from the label. */
-export function normalizeRole(role:unknown):AccountRole|null{
-  if(role==="admin")return "admin";
-  if(role==="petugas"||role==="tester")return "petugas";
+/** `tester` remains the legacy stored value for petugas. Other ids are roles from autosnap_roles. */
+export function normalizeRole(role:unknown):string|null{
+  if(typeof role!=="string")return null;
+  const value=role.trim().toLowerCase();
+  if(value==="admin")return "admin";
+  if(value==="petugas"||value==="tester")return "petugas";
+  if(/^[a-z][a-z0-9_]{1,39}$/.test(value))return value;
   return null;
 }
-export function assertAccountRole(role:AccountRole|null):asserts role is AccountRole{
-  if(role!=="admin"&&role!=="petugas")throw {error:"Peran akun tidak valid.",status:400};
+export function assertAccountRole(role:string|null):asserts role is string{
+  if(!role)throw {error:"Peran akun tidak valid.",status:400};
 }
 
-export function normalizedPrivileges(value:unknown,role:AccountRole|"tester"):PrivilegeKey[]{
-  if(normalizeRole(role)==="admin")return [...privilegeKeys];
+export function normalizedPrivileges(value:unknown,role:string):PrivilegeKey[]{
+  if(role==="admin")return [...privilegeKeys];
   if(!Array.isArray(value))return [...defaultPrivileges];
   const keys:PrivilegeKey[]=[];
   for(const entry of value){
@@ -56,14 +59,15 @@ export function normalizedPrivileges(value:unknown,role:AccountRole|"tester"):Pr
 }
 
 export function hasPrivilege(user:{role:string;privileges?:unknown},key:PrivilegeKey){
+  if(user.role==="admin")return true;
   const role=normalizeRole(user.role)??"petugas";
-  return role==="admin"||normalizedPrivileges(user.privileges,role).includes(key);
+  return normalizedPrivileges(user.privileges,role).includes(key);
 }
 
 /** Any action on a module is allowed once that module privilege is held. History Semua Pengguna stays separate. */
 export function can(user:{role:string;privileges?:unknown},module:ModuleName,action:ModuleAction="view"){
+  if(user.role==="admin")return true;
   const role=normalizeRole(user.role)??"petugas";
-  if(role==="admin")return true;
   const keys=normalizedPrivileges(user.privileges,role);
   if(module==="history"){
     if(action==="view_all")return keys.includes("history_all");

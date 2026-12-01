@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { saveConnection } from "./connection";
-import { createAccount, recaptchaPublicConfig, updateAccount, verifyPassword, verifyRecaptcha, type Operator } from "./accounts";
+import { accountInsight, createAccount, recaptchaPublicConfig, updateAccount, verifyPassword, verifyRecaptcha, type Operator } from "./accounts";
 import { Controller, Get, Module, Post, Req, Res } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -10,7 +10,7 @@ import { DatabaseService, type RecordRow, type RunRow } from "./database.service
 import { RunEngine, isoJakarta, checkHeaders, type HitResult } from "./run-engine";
 import { PortalEngine } from "./portal-engine";
 import { decrypt, encrypt, redact, secretFields, sha256 } from "./security";
-import { contentDispositionAttachment, evidencePdfFilenameForRun, resolveEvidencePdfBaseName, uniqueEvidenceZipEntryNames } from "./evidence-filename";
+import { contentDispositionAttachment, evidencePdfFilenameForRun, evidenceZipFilename, resolveEvidencePdfBaseName, uniqueEvidenceZipEntryNames } from "./evidence-filename";
 import { BALANCE_PATH,balanceResponseChecks, mockBalance, object, validateBalanceRequest, validateHeaderProfile, type UseCase } from "./balance";
 import { AspiFormResolver } from "./aspi-form-resolver";
 import { AspiSessionManager } from "./aspi-session-manager";
@@ -19,12 +19,13 @@ import { requestPasswordReset, resetPasswordWithOtp } from "./password-reset";
 import { can, hasPrivilege, normalizeRole, normalizedPrivileges, assertAssignablePrivileges } from "./privileges";
 import { createZip } from "./zip";
 import { RunControl } from "./run-control";
-import { canAccessRun, readHistory } from "./history";
+import { canAccessRun, readHistory, readRun } from "./history";
+import { cancelWorkspaceCalls } from "./active-work";
 import { writeAudit } from "./audit-log";
 import { runClientSimulator } from "./simulator-run";
 import { ASPI_SERVICE_NAME_MAX, ClientSimulatorPortalError, clientSimulatorEvidenceOutcome, clientSimulatorRetryTarget, clientSimulatorServiceLabel, officialActivityId } from "./aspi-client-simulator";
 import { AspiAutomationError } from "./aspi-types";
-import { normalizeEndpointPath, normalizeSignatureMode } from "./simulator-signing";
+import { normalizeEndpointPath, normalizeHitApiPrivateKey, normalizeRsaPem, normalizeSignatureMode } from "./simulator-signing";
 import {DocumentationReader} from "./documentation-reader";
 import {validateConfig,configuredChecks,methods} from "./endpoint-config";
 import {prepareBody,resolveRequestPath,managedHeaders} from "./request-builder";
@@ -42,6 +43,7 @@ import {listMasterData} from "./master-data-list";
 import {listUsers} from "./list-users";
 import {ApiWorkspace} from "./api-workspace";
 import {replaceServiceGrants} from "./api-service-store";
+import {applyRoleAccess,deleteRole,listRoles,roleById,saveRole} from "./roles";
 
 type Scenario={id:string;group:string;service:string;scenario:string;expected:string;expectedCode:string|null};
 type Input=Record<string,unknown>;
@@ -125,8 +127,9 @@ export class AutoSnapController {
       }
       const user=await this.user(req);if(!user)return res.json({loginRequired:true,...recaptchaPublicConfig()});
       const canListUsers=can(user,"user_management")||can(user,"history","view_all");
-      const [records,runs,scenarios,operators]=await Promise.all([this.allRecords(),this.db.query<RunRow>("SELECT * FROM autosnap_runs WHERE operator_id=$1 ORDER BY created_at DESC LIMIT 500",[user.id]),this.catalog(),this.db.query<Operator>("SELECT id,name,email,username,role,active,privileges,created_at FROM autosnap_users WHERE ($1=TRUE OR id=$2) ORDER BY created_at",[canListUsers,user.id])]);
-      const account=(item:Operator)=>{const role=normalizeRole(item.role)??"petugas";return {...item,role,privileges:normalizedPrivileges(item.privileges,role),createdAt:item.created_at};};
+      const [records,runs,scenarios,operators,roleRows]=await Promise.all([this.allRecords(),this.db.query<RunRow>("SELECT * FROM autosnap_runs WHERE operator_id=$1 ORDER BY created_at DESC LIMIT 500",[user.id]),this.catalog(),this.db.query<Operator>("SELECT id,name,email,username,role,active,privileges,created_at FROM autosnap_users WHERE ($1=TRUE OR id=$2) ORDER BY created_at",[canListUsers,user.id]),this.db.query<{id:string;name:string}>("SELECT id,name FROM autosnap_roles")]);
+      const roleName=(role:string)=>roleRows.find(item=>item.id===role)?.name??(role==="admin"?"Admin":role==="petugas"?"Petugas":role);
+      const account=(item:Operator)=>{const role=normalizeRole(item.role)??"petugas";return {...item,role,roleName:roleName(role),privileges:normalizedPrivileges(item.privileges,role),createdAt:item.created_at};};
       return res.json({user:account(user),operators:operators.map(account),records:records.map(publicRecord),runs:runs.map(run=>({...run,request:run.request_json,response:run.response_json})),scenarios});
     }catch(error){return this.fail(res,error);}
   }
@@ -170,6 +173,7 @@ export class AutoSnapController {
         return res.json(await new ApiWorkspace(this.db).run(action,input,user));
       }
       if(action==="logout"){
+        await this.stopOwnedTesting(user.id);
         const token=req.headers.cookie?.split(";").map(x=>x.trim()).find(x=>x.startsWith("autosnap_session="))?.slice("autosnap_session=".length);
         if(token)await this.db.query("DELETE FROM autosnap_sessions WHERE hash=$1",[sha256(token)]);
         res.clearCookie("autosnap_session",{httpOnly:true,sameSite:"strict",secure:process.env.NODE_ENV==="production"||req.headers["x-autosnap-proto"]==="https",path:"/"});return res.json({ok:true});
@@ -189,6 +193,10 @@ export class AutoSnapController {
       if(action==="getHistory"){
         await this.enforceRateLimit(`history:${user.id}`,120,60_000);
         return res.json(await readHistory(this.db,user,input));
+      }
+      if(action==="getRun"){
+        await this.enforceRateLimit(`history:${user.id}`,120,60_000);
+        return res.json(await readRun(this.db,user,input.id));
       }
       if(action==="listMasterData"){
         await this.enforceRateLimit(`master-list:${user.id}`,120,60_000);
@@ -280,11 +288,26 @@ export class AutoSnapController {
       }
       if(action==="userCreate"){
         if(!can(user,"user_management"))return this.fail(res,clientError("Anda tidak memiliki privilege User Management.",403));
-        if(input.role==="admin"&&user.role!=="admin")return this.fail(res,clientError("Hanya admin yang boleh membuat akun admin.",403));
-        const privileges=assertAssignablePrivileges(user,input.privileges);
-        const createdId=await createAccount(this.db,{...input,privileges},input.role==="admin"?"admin":"petugas",true);
-        if(Array.isArray(input.serviceIds))await replaceServiceGrants(this.db,createdId,input.serviceIds,user.id);
-        await writeAudit(this.db,user.id,"user_create","user",createdId,{username:input.username,role:input.role==="admin"?"admin":"petugas"});
+        const role=await roleById(this.db,normalizeRole(input.role)??"petugas");
+        if(role.id==="admin"&&user.role!=="admin")return this.fail(res,clientError("Hanya admin yang boleh membuat akun admin.",403));
+        if(user.role!=="admin")assertAssignablePrivileges(user,role.privileges);
+        const createdId=await createAccount(this.db,{...input,privileges:role.privileges},role.id,true);
+        await applyRoleAccess(this.db,createdId,role.id,user);
+        await writeAudit(this.db,user.id,"user_create","user",createdId,{username:input.username,role:role.id});
+        return res.json({ok:true});
+      }
+      if(action==="roleList"){
+        if(!can(user,"user_management"))return this.fail(res,clientError("Anda tidak memiliki privilege User Management.",403));
+        return res.json({roles:await listRoles(this.db)});
+      }
+      if(action==="roleSave"){
+        const saved=await saveRole(this.db,input,user);
+        await writeAudit(this.db,user.id,"role_save","role",saved.id,{name:saved.name});
+        return res.json({ok:true,role:saved});
+      }
+      if(action==="roleDelete"){
+        await deleteRole(this.db,input,user);
+        await writeAudit(this.db,user.id,"role_delete","role",String(input.id??""),{});
         return res.json({ok:true});
       }
       if(action==="userDelete"){
@@ -297,9 +320,31 @@ export class AutoSnapController {
       if(action==="saveConnection"){const result=await saveConnection(this.db,input);await writeAudit(this.db,user.id,"save_connection","environment",String(result.id??""),{});return res.json(result);}
       if(action==="delete")return await this.remove(res,input,user);
       if(action==="userUpdate"){
+        const accountId=String(input.id??user.id);
+        const previous=await this.db.one<{role:string}>("SELECT role FROM autosnap_users WHERE id=$1",[accountId]);
+        const nextRole=input.role===undefined?null:normalizeRole(input.role);
+        if(input.role!==undefined&&!nextRole)return this.fail(res,clientError("Peran akun tidak valid."));
+        if(nextRole&&previous&&normalizeRole(previous.role)!==nextRole)await roleById(this.db,nextRole);
         await updateAccount(this.db,input,user);
-        if(Array.isArray(input.serviceIds))await replaceServiceGrants(this.db,String(input.id??user.id),input.serviceIds,user.id);
-        await writeAudit(this.db,user.id,"user_update","user",String(input.id??user.id),{fields:Object.keys(input).filter(k=>k!=="password"&&k!=="currentPassword"&&k!=="serviceIds")});
+        if(nextRole&&previous&&normalizeRole(previous.role)!==nextRole)await applyRoleAccess(this.db,accountId,nextRole,user);
+        else if(Array.isArray(input.serviceIds))await replaceServiceGrants(this.db,accountId,input.serviceIds,user.id);
+        await writeAudit(this.db,user.id,"user_update","user",accountId,{roleFrom:previous?.role??null,roleTo:nextRole??previous?.role??null,active:input.active===undefined?null:input.active===true});
+        return res.json({ok:true});
+      }
+      if(action==="userInsight"){
+        if(!can(user,"user_management"))return this.fail(res,clientError("Anda tidak memiliki privilege User Management.",403));
+        return res.json(await accountInsight(this.db,String(input.id??"")));
+      }
+      if(action==="userRevokeSessions"){
+        if(!can(user,"user_management"))return this.fail(res,clientError("Anda tidak memiliki privilege User Management.",403));
+        const accountId=String(input.id??"");
+        if(accountId===user.id)return this.fail(res,clientError("Gunakan Keluar untuk mengakhiri sesi Anda."));
+        const target=await this.db.one<{id:string;role:string;username:string}>("SELECT id,role,username FROM autosnap_users WHERE id=$1",[accountId]);
+        if(!target)return this.fail(res,clientError("Akun tidak ditemukan.",404));
+        if(normalizeRole(target.role)==="admin"&&user.role!=="admin")return this.fail(res,clientError("Hanya admin yang boleh mengakhiri sesi admin.",403));
+        await this.stopOwnedTesting(accountId);
+        await this.db.query("DELETE FROM autosnap_sessions WHERE user_id=$1",[accountId]);
+        await writeAudit(this.db,user.id,"user_revoke_sessions","user",accountId,{username:target.username});
         return res.json({ok:true});
       }
       if(action==="downloadAspiActivityPdf"){
@@ -315,6 +360,11 @@ export class AutoSnapController {
       if(action==="resumeTesting"){
         await this.enforceRateLimit(`resume:${user.id}`,10,10*60_000);
         return await this.resumeTesting(res,input,user);
+      }
+      if(action==="downloadWorkspaceEvidence"){
+        await this.enforceRateLimit(`workspace-evidence:${user.id}`,20,10*60_000);
+        if(!can(user,"api_workspace")&&!can(user,"history","view_all"))return this.fail(res,clientError("Anda tidak memiliki privilege untuk mengunduh bukti ini.",403));
+        return await this.downloadWorkspaceEvidence(res,input,user);
       }
       if(action==="downloadAspiActivitiesZip"){
         await this.enforceRateLimit(`zip:${user.id}`,10,10*60_000);
@@ -367,6 +417,28 @@ export class AutoSnapController {
   private canDownloadEvidence(operator:Operator,run:RunRow){
     if(run.mode==="api_workspace")return false;
     return run.mode==="client_sim"?can(operator,"client_simulator"):can(operator,"dev_site");
+  }
+  private async stopOwnedTesting(userId:string){
+    cancelWorkspaceCalls(userId);
+    await this.db.query("UPDATE autosnap_test_progress SET status='cancel_requested',stage='cancelling',updated_at=$2 WHERE user_id=$1 AND stage<>'finished'",[userId,new Date().toISOString()]);
+  }
+  private async downloadWorkspaceEvidence(res:Response,input:Input,operator:Operator){
+    const run=await this.loadAccessibleRun(String(input.id??""),operator);
+    if(!run)return this.fail(res,clientError("History testing tidak ditemukan.",404));
+    if(run.mode!=="api_workspace")return this.fail(res,clientError("Bukti ini hanya untuk history API Workspace.",409));
+    try{this.requireCrossUserConfirm(run,operator,input,"Unduh bukti");}catch(error){return this.fail(res,error);}
+    const request=JSON.stringify(run.request_json??{},null,2);
+    const response=JSON.stringify(run.response_json??{},null,2);
+    const zip=createZip([
+      {name:"request.json",data:Buffer.from(request)},
+      {name:"response.json",data:Buffer.from(response)},
+    ]);
+    const filename=evidenceZipFilename(run.created_at,"API Workspace");
+    await writeAudit(this.db,operator.id,"workspace_evidence_download","run",run.id,{});
+    res.setHeader("Content-Type","application/zip");
+    res.setHeader("Content-Disposition",contentDispositionAttachment(filename));
+    res.setHeader("Content-Length",String(zip.length));
+    return res.send(zip);
   }
   private requireCrossUserConfirm(run:RunRow,operator:Operator,input:Input,actionLabel:string){
     if(run.operator_id&&run.operator_id!==operator.id){
@@ -428,56 +500,113 @@ export class AutoSnapController {
     }
     const names=uniqueEvidenceZipEntryNames(prepared.map(item=>item.serviceName));
     const entries=prepared.map((item,index)=>({name:names[index],data:item.pdf}));
-    const zip=createZip(entries),filename=`evidence-${runId.replace(/[^A-Za-z0-9_-]+/g,"-").slice(0,40)}.zip`;
+    const zip=createZip(entries),filename=evidenceZipFilename(run.created_at,run.mode==="client_sim"?"":"Dev Site Client");
     if(zip.length>50*1024*1024)return this.fail(res,clientError("Ukuran gabungan bukti melebihi 50 MB.",413));
     res.setHeader("Content-Type","application/zip");res.setHeader("Content-Disposition",contentDispositionAttachment(filename));res.setHeader("Content-Length",String(zip.length));
     return res.send(zip);
+  }
+  private async openRetryProgress(input:Input,operator:Operator){
+    const id=String(input.progressId??"").trim();
+    if(!id)return null;
+    if(!/^[0-9a-f-]{36}$/i.test(id))throw clientError("ID log pengujian tidak valid.");
+    await this.db.query("DELETE FROM autosnap_test_progress WHERE updated_at<$1",[new Date(Date.now()-24*3600000).toISOString()]);
+    const registered=await this.db.query("INSERT INTO autosnap_test_progress (id,user_id,status,stage,steps,updated_at) VALUES ($1,$2,'queued','pdf_reprocessing','[]'::jsonb,$3) ON CONFLICT (id) DO NOTHING RETURNING id",[id,operator.id,new Date().toISOString()]);
+    if(!registered.length)throw clientError("Log pengujian dengan ID ini sudah diterima. Jangan kirim ulang.",409);
+    const control=new RunControl(this.db,id,operator.id);
+    await control.start();
+    let closed=false;
+    const report=async(stage:string,status:"running"|"completed"|"failed",detail="")=>{await this.updateProgress(id,operator.id,stage,status,detail);};
+    const finish=async(status:"completed"|"failed"|"cancelled",detail:string)=>{
+      if(closed)return status;
+      closed=true;
+      control.stop();
+      return this.updateProgress(id,operator.id,"finished",status,detail,{preserveCancelDetail:true});
+    };
+    await report("pdf_reprocessing","running","Proses ulang bukti dimulai. Request API tidak dijalankan ulang.");
+    return {id,control,report,finish};
+  }
+  private async attachRetryLog(runId:string,progressId:string,operatorId:string){
+    const stored=await this.db.one<{steps:unknown}>("SELECT steps FROM autosnap_test_progress WHERE id=$1 AND user_id=$2",[progressId,operatorId]);
+    const steps=Array.isArray(stored?.steps)?stored.steps:[];
+    if(!steps.length)return;
+    await this.db.query("UPDATE autosnap_runs SET request_json=jsonb_set(COALESCE(request_json,'{}'::jsonb),'{progressLog}',COALESCE(request_json->'progressLog','[]'::jsonb)||$1::jsonb,true) WHERE id=$2",[JSON.stringify(steps),runId]);
   }
   private async retryAspiEvidence(res:Response,input:Input,operator:Operator,pdfCapture:PdfCaptureProfile={kind:"chrome"}){
     const runId=String(input.id??"");
     const run=await this.loadAccessibleRun(runId,operator);
     if(!run)return this.fail(res,clientError("History testing tidak ditemukan.",404));
     try{this.requireCrossUserConfirm(run,operator,input,"Proses ulang bukti");}catch(error){return this.fail(res,error);}
-    const ownerId=run.operator_id;
-    if(!ownerId)return this.fail(res,clientError("History ini tidak memiliki operator_id; proses ulang ditolak agar kepemilikan tidak berubah.",409));
-    const request=object(run.request_json)?run.request_json:{};
-    if(run.mode==="api_workspace")return this.fail(res,clientError("History API Workspace tidak memiliki bukti PDF ASPI. Request tidak dijalankan ulang.",409));
-    if(run.mode==="client_sim")return await this.retryClientSimulatorEvidence(res,run,operator,input);
-    if(!can(operator,"dev_site"))return this.fail(res,clientError("Anda tidak memiliki privilege Dev Site Client.",403));
-    const evaluation=object(request.evaluation)?request.evaluation:{};
-    const httpMatched=object(evaluation.httpValidation)?evaluation.httpValidation.matches===true:false;
-    const plan=object(request.evidence)?request.evidence:{};
-    const ops=Array.isArray(plan.operations)?plan.operations:[];
-    const incomplete=ops.length>0&&ops.some(op=>object(op)&&op.pdfReady!==true);
-    if(!canRetryEvidence({status:run.status,httpMatched,evidenceIncomplete:incomplete||run.status==="COMPLETED"}))return this.fail(res,clientError("Proses ulang bukti tidak tersedia untuk history ini.",409));
-    const userId=run.user_id,snapUser=userId?await this.db.one<RecordRow>("SELECT * FROM autosnap_records WHERE id=$1 AND kind='snap_user'",[userId]):null;
-    if(!snapUser)return this.fail(res,clientError("User SNAP pada history tidak ditemukan.",404));
-    const actor={id:operator.id,username:operator.username,name:operator.name,role:normalizeRole(operator.role)??"petugas"};
-    const result=await this.evidenceService.process({runId,ownerId,user:snapUser,initial:false,actor,pdfCapture});
-    const aspiReady=!(await this.evidenceService.accountBusy(snapUser));
-    const busyUserIds=await this.evidenceService.busyUserIds(await this.allRecords());
-    return res.json({ok:true,...result,aspiReady,busyUserIds,formReady:aspiReady});
+    const progress=await this.openRetryProgress(input,operator);
+    const deny=async(error:{error:string;status?:number;code?:string})=>{
+      await progress?.finish(progress.control.signal.aborted?"cancelled":"failed",error.error).catch(()=>undefined);
+      return this.fail(res,error);
+    };
+    try{
+      const ownerId=run.operator_id;
+      if(!ownerId)return deny(clientError("History ini tidak memiliki operator_id; proses ulang ditolak agar kepemilikan tidak berubah.",409));
+      const request=object(run.request_json)?run.request_json:{};
+      if(run.mode==="api_workspace")return deny(clientError("History API Workspace tidak memiliki bukti PDF ASPI. Request tidak dijalankan ulang.",409));
+      if(run.mode==="client_sim")return await this.retryClientSimulatorEvidence(res,run,operator,input,progress);
+      if(!can(operator,"dev_site"))return deny(clientError("Anda tidak memiliki privilege Dev Site Client.",403));
+      const evaluation=object(request.evaluation)?request.evaluation:{};
+      const httpMatched=object(evaluation.httpValidation)?evaluation.httpValidation.matches===true:false;
+      const plan=object(request.evidence)?request.evidence:{};
+      const ops=Array.isArray(plan.operations)?plan.operations:[];
+      const incomplete=ops.length>0&&ops.some(op=>object(op)&&op.pdfReady!==true);
+      if(!canRetryEvidence({status:run.status,httpMatched,evidenceIncomplete:incomplete||run.status==="COMPLETED"}))return deny(clientError("Proses ulang bukti tidak tersedia untuk history ini.",409));
+      const userId=run.user_id,snapUser=userId?await this.db.one<RecordRow>("SELECT * FROM autosnap_records WHERE id=$1 AND kind='snap_user'",[userId]):null;
+      if(!snapUser)return deny(clientError("User SNAP pada history tidak ditemukan.",404));
+      const actor={id:operator.id,username:operator.username,name:operator.name,role:normalizeRole(operator.role)??"petugas"};
+      const result=await this.evidenceService.process({runId,ownerId,user:snapUser,initial:false,actor,pdfCapture,signal:progress?.control.signal,onProgress:progress?async(stage,status,detail="")=>{await progress.report(stage,status,detail);}:undefined});
+      const aborted=progress?.control.signal.aborted===true;
+      const storedCount=Number(result.stored??0),requiredCount=Number(result.required??0);
+      const detail=aborted
+        ?"Pengambilan bukti dibatalkan. Request API tidak dijalankan ulang. PDF yang sudah tersimpan tetap aman."
+        :result.processing
+          ?String(result.notes??"Sesi ASPI sedang dipakai. Request API tidak dijalankan ulang.")
+          :`Selesai. Status ${String(result.status??"")}. ${storedCount}/${requiredCount} PDF. Request API tidak dijalankan ulang.`;
+      await progress?.finish(aborted?"cancelled":result.status==="FAILED"?"failed":"completed",detail);
+      if(progress)await this.attachRetryLog(run.id,progress.id,operator.id);
+      const aspiReady=!(await this.evidenceService.accountBusy(snapUser));
+      const busyUserIds=await this.evidenceService.busyUserIds(await this.allRecords());
+      return res.json({ok:!aborted,...result,status:aborted?"CANCELLED":result.status,aspiReady,busyUserIds,formReady:aspiReady&&!aborted,...(progress?{progressId:progress.id}:{})});
+    }catch(error){
+      const aborted=progress?.control.signal.aborted===true;
+      const message=error instanceof Error?error.message:error&&typeof error==="object"&&"error" in error?String((error as {error:unknown}).error):"Proses ulang bukti gagal.";
+      await progress?.finish(aborted?"cancelled":"failed",message).catch(()=>undefined);
+      if(progress)await this.attachRetryLog(run.id,progress.id,operator.id).catch(()=>undefined);
+      if(aborted)return res.json({ok:false,status:"CANCELLED",progressId:progress?.id,notes:message,processing:false});
+      throw error;
+    }finally{progress?.control.stop();}
   }
-  private async retryClientSimulatorEvidence(res:Response,run:RunRow,operator:Operator,input:Input){
-    if(!can(operator,"client_simulator"))return this.fail(res,clientError("Anda tidak memiliki privilege Client Simulator.",403));
-    if(run.status==="RUNNING")return this.fail(res,clientError("Pengujian masih berjalan.",409));
+  private async retryClientSimulatorEvidence(res:Response,run:RunRow,operator:Operator,input:Input,progress:Awaited<ReturnType<AutoSnapController["openRetryProgress"]>>){
+    const deny=async(error:{error:string;status?:number;code?:string})=>{
+      await progress?.finish(progress.control.signal.aborted?"cancelled":"failed",error.error).catch(()=>undefined);
+      if(progress)await this.attachRetryLog(run.id,progress.id,operator.id).catch(()=>undefined);
+      return this.fail(res,error);
+    };
+    if(!can(operator,"client_simulator"))return deny(clientError("Anda tidak memiliki privilege Client Simulator.",403));
+    if(run.status==="RUNNING")return deny(clientError("Pengujian masih berjalan.",409));
     const request=object(run.request_json)?run.request_json:{};
     const counts=object(request.pdfCounts)?request.pdfCounts:{};
     const ready=Number(counts.ready??0),required=Math.max(1,Number(counts.required??1));
     const activities=Array.isArray(request.aspiActivities)?request.aspiActivities.filter(object):[];
     const target=clientSimulatorRetryTarget(activities.map(item=>({activityId:String(item.activityId??"")})),String(input.activityId??""));
-    if(!target.ok)return this.fail(res,clientError(target.message,409,target.code));
+    if(!target.ok)return deny(clientError(target.message,409,target.code));
     const activity=activities.find(item=>officialActivityId(String(item.activityId??""))===target.activityId);
     if(activity?.pdfReady===true){
-      return res.json({ok:true,status:run.status,notes:run.notes,complete:true,stored:ready,required,missing:[],pdfCounts:{ready,required},reprocess:{retryEvidence:false,resumeTesting:false,requireMutatingConfirm:false},processing:false});
+      await progress?.finish("completed","PDF untuk Activity ID ini sudah tersimpan. Request tidak dikirim ulang.");
+      if(progress)await this.attachRetryLog(run.id,progress.id,operator.id);
+      return res.json({ok:true,status:run.status,notes:run.notes,complete:true,stored:ready,required,missing:[],pdfCounts:{ready,required},reprocess:{retryEvidence:false,resumeTesting:false,requireMutatingConfirm:false},processing:false,...(progress?{progressId:progress.id}:{})});
     }
     const snapUser=run.user_id?await this.db.one<RecordRow>("SELECT * FROM autosnap_records WHERE id=$1 AND kind='snap_user'",[run.user_id]):null;
-    if(!snapUser)return this.fail(res,clientError("User SNAP pada history tidak ditemukan.",404));
-    if(await this.evidenceService.accountBusy(snapUser))return this.fail(res,clientError("Akun ASPI ini sedang dipakai. PDF yang sudah tersimpan tetap aman. Transaksi tidak dijalankan ulang.",409,"ASPI_SESSION_BUSY"));
+    if(!snapUser)return deny(clientError("User SNAP pada history tidak ditemukan.",404));
+    if(await this.evidenceService.accountBusy(snapUser))return deny(clientError("Akun ASPI ini sedang dipakai. PDF yang sudah tersimpan tetap aman. Transaksi tidak dijalankan ulang.",409,"ASPI_SESSION_BUSY"));
     const activityId=target.activityId;
     try{
-      const captured=await this.portal.redownloadClientSimulatorActivity(snapUser,activityId);
-      if(officialActivityId(captured.activity.activityId)!==activityId)return this.fail(res,clientError("Activity ID yang diunduh tidak sama dengan Activity ID pada history.",409,"ASPI_ACTIVITY_AMBIGUOUS"));
+      await progress?.report("pdf_download","running","Membuka Client Simulator Activity. Request tidak dikirim ulang.");
+      const captured=await this.portal.redownloadClientSimulatorActivity(snapUser,activityId,progress?.control.signal);
+      if(officialActivityId(captured.activity.activityId)!==activityId)return deny(clientError("Activity ID yang diunduh tidak sama dengan Activity ID pada history.",409,"ASPI_ACTIVITY_AMBIGUOUS"));
       const pdf=validateAspiDownloadPdf(captured.pdf);
       const now=new Date().toISOString();
       const hash=pdfContentSha256(pdf),fingerprint=pdfEvidenceFingerprint(pdf),provenance=inspectPdfProvenance(pdf);
@@ -507,17 +636,26 @@ export class AutoSnapController {
       const notes=`${run.notes??""} Outcome: ${status}.`.trim();
       const audit={at:now,stage:"pdf_reprocessing",result:"COMPLETED",priorStatus:run.status,statusAfter:status,note:"PDF Client Simulator diambil ulang dari Client Simulator Activity. Send tidak dijalankan. HTTP dan SNAP yang tersimpan tidak diubah.",actorId:operator.id,actorUsername:operator.username,actorName:operator.name};
       await this.db.query("UPDATE autosnap_runs SET status=$1, notes=$2, request_json=jsonb_set(request_json || $3::jsonb,'{reprocessAudit}',COALESCE(request_json->'reprocessAudit','[]'::jsonb)||$4::jsonb,true) WHERE id=$5",[status,notes,JSON.stringify({outcome:status,evaluation:promoted,aspiActivities,pdfCounts,reprocess,evidenceErrors:[]}),JSON.stringify([audit]),run.id]);
-      return res.json({ok:true,status,notes,complete:true,stored:1,required,missing:[],pdfCounts,reprocess,reprocessAudit:[audit],processing:false});
+      await progress?.report("pdf_store","completed",`PDF tersimpan · Activity ID ${activityId}`);
+      const aborted=progress?.control.signal.aborted===true;
+      await progress?.finish(aborted?"cancelled":"completed",aborted?"Pengambilan bukti dibatalkan. Request tidak dikirim ulang.":`Selesai. Status ${status}. PDF tersimpan. Request tidak dikirim ulang.`);
+      if(progress)await this.attachRetryLog(run.id,progress.id,operator.id);
+      return res.json({ok:!aborted,status:aborted?"CANCELLED":status,notes,complete:!aborted,stored:1,required,missing:[],pdfCounts,reprocess,reprocessAudit:[audit],processing:false,...(progress?{progressId:progress.id}:{})});
     }catch(error){
-      if(error instanceof AspiAutomationError&&error.outcome==="ASPI_SESSION_BUSY")return this.fail(res,clientError("Akun ASPI ini sedang dipakai. PDF yang sudah tersimpan tetap aman. Transaksi tidak dijalankan ulang.",409,"ASPI_SESSION_BUSY"));
-      if(error instanceof AspiAutomationError)return this.fail(res,clientError("Sesi ASPI telah berakhir. Login ulang diperlukan sebelum mengambil bukti.",502,"ASPI_SESSION_EXPIRED"));
+      if(progress?.control.signal.aborted){
+        await progress.finish("cancelled","Pengambilan bukti dibatalkan. Request tidak dikirim ulang. PDF yang sudah tersimpan tetap aman.").catch(()=>undefined);
+        await this.attachRetryLog(run.id,progress.id,operator.id).catch(()=>undefined);
+        return res.json({ok:false,status:"CANCELLED",progressId:progress.id,notes:"Pengambilan bukti dibatalkan. Request tidak dikirim ulang.",processing:false});
+      }
+      if(error instanceof AspiAutomationError&&error.outcome==="ASPI_SESSION_BUSY")return deny(clientError("Akun ASPI ini sedang dipakai. PDF yang sudah tersimpan tetap aman. Transaksi tidak dijalankan ulang.",409,"ASPI_SESSION_BUSY"));
+      if(error instanceof AspiAutomationError)return deny(clientError("Sesi ASPI telah berakhir. Login ulang diperlukan sebelum mengambil bukti.",502,"ASPI_SESSION_EXPIRED"));
       if(error instanceof ClientSimulatorPortalError){
         const status=error.code==="ASPI_ACTIVITY_NOT_FOUND"||error.code==="ASPI_ACTIVITY_AMBIGUOUS"?409:502;
-        return this.fail(res,clientError(error.userMessage,status,error.code));
+        return deny(clientError(error.userMessage,status,error.code));
       }
       const message=error instanceof Error?error.message:"PDF Client Simulator gagal diambil.";
       const storage=/disimpan|database|constraint/i.test(message);
-      return this.fail(res,clientError(storage?"PDF berhasil diterima tetapi gagal disimpan. Status evidence belum lengkap.":message,502,storage?"ASPI_PDF_STORAGE_FAILED":"ASPI_DOWNLOAD_TRIGGER_FAILED"));
+      return deny(clientError(storage?"PDF berhasil diterima tetapi gagal disimpan. Status evidence belum lengkap.":message,502,storage?"ASPI_PDF_STORAGE_FAILED":"ASPI_DOWNLOAD_TRIGGER_FAILED"));
     }
   }
   private async resumeTesting(res:Response,input:Input,operator:Operator){
@@ -601,6 +739,18 @@ export class AutoSnapController {
       if(rows.some(row=>row.partner_id===partnerId&&row.id!==id))return this.fail(res,clientError("Partner ID sudah dipakai.",409));
       const headerErrors=validateHeaderProfile(data);if(headerErrors.length)return this.fail(res,clientError(headerErrors.join(" ")));
     }else if(partnerId)return this.fail(res,clientError("Partner ID hanya digunakan pada Client."));
+    if (kind === "sim_provider") {
+      try {
+        const typedKey = incoming.privateKey;
+        if (typeof typedKey === "string" && typedKey && typedKey !== "••••••••") incoming.privateKey = normalizeRsaPem(typedKey);
+        const typedHit = incoming.signatureAuthPrivateKey;
+        if (typeof typedHit === "string" && typedHit && typedHit !== "••••••••") {
+          let related = typeof incoming.privateKey === "string" && incoming.privateKey.includes("BEGIN") ? incoming.privateKey : "";
+          if (!related && old?.data.privateKey) { try { related = decrypt(String(old.data.privateKey)); } catch { related = ""; } }
+          incoming.signatureAuthPrivateKey = normalizeHitApiPrivateKey(typedHit, related);
+        }
+      } catch (error) { return this.fail(res, error); }
+    }
     for(const field of secretFields){
       if(!(field in incoming))continue;
       const secret=incoming[field];
@@ -636,7 +786,8 @@ export class AutoSnapController {
       }
       if(!["mock","live","portal"].includes(String(data.mode)))return this.fail(res,clientError("Mode environment tidak valid."));
       if(data.authFlow&&!["token_b2b","direct_rsa","provided_token"].includes(String(data.authFlow)))return this.fail(res,clientError("Alur authorization tidak valid."));
-      if(data.useCase&&!["B2B","B2B2C"].includes(String(data.useCase)))return this.fail(res,clientError("Use case harus B2B atau B2B2C."));
+      if(String(data.useCase??"")==="B2B2C")return this.fail(res,clientError("Use case B2B2C tidak dipakai. AutoSNAP hanya menjalankan B2B."));
+      if(data.useCase&&String(data.useCase)!=="B2B")return this.fail(res,clientError("Use case harus B2B."));
       for(const field of ["rsaEncoding","hmacEncoding"])if(data[field]&&!["hex","base64"].includes(String(data[field])))return this.fail(res,clientError("Encoding signature harus hex atau base64."));
       if(data.tokenPath&&!/^\/(?!\/)[^\s?#]*$/.test(String(data.tokenPath)))return this.fail(res,clientError("Path token harus relative path tanpa query."));
       if(data.mode==="live")try{if(new URL(String(data.baseUrl??"")).protocol!=="https:")return this.fail(res,clientError("Base URL live wajib HTTPS."));}catch{return this.fail(res,clientError("Base URL live wajib HTTPS."));}
@@ -675,7 +826,9 @@ export class AutoSnapController {
       try{data.signatureAccessTokenMode=normalizeSignatureMode(data.signatureAccessTokenMode??"FUNCTION");data.signatureServiceMode=normalizeSignatureMode(data.signatureServiceMode??"FUNCTION");}catch(error){return this.fail(res,error);}
       if(data.signatureAccessTokenMode==="HIT_API"&&!String(data.signatureAccessTokenUrl??"").trim())return this.fail(res,clientError("Endpoint Signature Authentication wajib untuk mode HIT_API."));
       if(data.signatureServiceMode==="HIT_API"&&!String(data.signatureServiceUrl??"").trim())return this.fail(res,clientError("Endpoint Signature Service wajib untuk mode HIT_API."));
-      if(data.signatureServiceMode==="HIT_API"&&!data.clientSecret)return this.fail(res,clientError("Client Secret wajib untuk HIT_API Signature Service."));
+      if(data.signatureAccessTokenMode==="FUNCTION"&&!data.privateKey)return this.fail(res,clientError("Private Key PEM wajib untuk Function Signature Authentication."));
+      if(data.signatureAccessTokenMode==="HIT_API"&&!data.signatureAuthPrivateKey)return this.fail(res,clientError("Private Key wajib untuk Hit API Signature Authentication."));
+      if(data.signatureServiceMode!=="NONE"&&!data.clientSecret)return this.fail(res,clientError("Client Secret wajib untuk Signature Service."));
       if(data.rsaEncoding&&!["hex","base64"].includes(String(data.rsaEncoding)))return this.fail(res,clientError("Encoding RSA harus hex atau base64."));
       if(data.hmacEncoding&&!["hex","base64"].includes(String(data.hmacEncoding)))return this.fail(res,clientError("Encoding HMAC harus hex atau base64."));
       const baseUrl=String(data.baseUrl??"").trim();
@@ -746,10 +899,10 @@ export class AutoSnapController {
     if(actor)await writeAudit(this.db,actor.id,"delete_record",row.kind,id,{name:row.name});
     return res.json({ok:true});
   }
-  private async updateProgress(id:string,userId:string,stage:string,status:"queued"|"running"|"completed"|"failed"|"cancelled",detail=""){
+  private async updateProgress(id:string,userId:string,stage:string,status:"queued"|"running"|"completed"|"failed"|"cancelled",detail="",options?:{preserveCancelDetail?:boolean}){
     return this.db.transaction(async query=>{
       const current=(await query<{steps:unknown;status:string}>("SELECT steps,status FROM autosnap_test_progress WHERE id=$1 AND user_id=$2 FOR UPDATE",[id,userId]))[0];
-      if(current?.status==="cancel_requested"&&stage==="finished"){status="cancelled";detail="Pengujian dibatalkan pengguna. Request yang sudah terkirim tetap tercatat.";}
+      if(current?.status==="cancel_requested"&&stage==="finished"){status="cancelled";if(!options?.preserveCancelDetail)detail="Pengujian dibatalkan pengguna. Request yang sudah terkirim tetap tercatat.";}
       const steps=Array.isArray(current?.steps)?current.steps.filter(object):[];
       const next=steps.slice(-499);
       next.push({stage,status,detail,at:new Date().toISOString()});
@@ -773,6 +926,7 @@ export class AutoSnapController {
     let method=resolved.method,path=resolved.path;
     const {serviceCode,config,legacyBalance}=resolved;
     const isBalance=method==="POST"&&path===BALANCE_PATH&&String(input.testType??"positive")!=="custom";
+    if(config?.authFlow==="b2b2c"||String(input.useCase??"")==="B2B2C"||String(environment.data.useCase??"")==="B2B2C")return this.fail(res,clientError("Use case B2B2C tidak dipakai. AutoSNAP hanya menjalankan B2B."));
     const workflow=authenticationWorkflow(config??{authFlow:"b2b",parameters:[]});
     if(value(environment,"category")!=="Dev Site")return this.fail(res,clientError("Pengujian saat ini hanya untuk Dev Site."));
     if(!["mock","live","portal"].includes(mode))return this.fail(res,clientError("Mode environment tidak valid."));
@@ -794,8 +948,7 @@ export class AutoSnapController {
     }
     if(!path||!path.startsWith("/"))return this.fail(res,clientError("Endpoint harus dikonfigurasi sebelum dijalankan."));
     if(/production|prod\b/i.test(environment.name))return this.fail(res,clientError("Target production tidak diizinkan untuk automation ini."));
-    const useCase=String(config?(config.authFlow==="b2b2c"?"B2B2C":"B2B"):input.useCase??environment.data.useCase??"B2B") as UseCase;
-    if(!["B2B","B2B2C"].includes(useCase))return this.fail(res,clientError("Pilih use case B2B atau B2B2C."));
+    const useCase="B2B" as UseCase;
     const testType=String(input.testType??"positive");
     // "custom" (Lainnya) replaces the old positive label; keep "positive" for history resume compatibility.
     if(!["positive","custom","invalid_access_token"].includes(testType))return this.fail(res,clientError("Jenis testing tidak valid."));
@@ -823,14 +976,11 @@ export class AutoSnapController {
     const dynamicParameters=object(input.parameters)?input.parameters:{};
     if(config){
       if(mode!=="portal"&&mode!=="mock")return this.fail(res,clientError("Service dinamis menggunakan portal ASPI atau simulator."));
-      if(config.authFlow==="b2b2c"&&(!value(snapUser??undefined,"customerToken")||!value(client,"deviceId")))return this.fail(res,clientError("B2B2C memerlukan customer token dan X-DEVICE-ID yang valid."));
       const managed=managedHeaders;
       for(const name of Object.keys(dynamicParameters))if(!config.parameters.some(p=>p.name===name)||managed.has(name.toLowerCase()))return this.fail(res,clientError("Parameter tidak dikenal atau mengganti header yang dikelola sistem."));
       for(const p of config.parameters.filter(p=>p.in==="header"))if(dynamicParameters[p.name]!==undefined)checkHeaders({[p.name]:String(dynamicParameters[p.name])});
       for(const parameter of config.parameters)if(parameter.required&&!managed.has(parameter.name.toLowerCase())&&(dynamicParameters[parameter.name]===undefined||dynamicParameters[parameter.name]===""))return this.fail(res,clientError(`Parameter ${parameter.name} wajib.`));
     }
-    if(useCase==="B2B2C"&&isBalance&&(!snapUser||!value(snapUser,"customerToken")||!value(client,"deviceId")))return this.fail(res,clientError("Balance Inquiry B2B2C memerlukan User SNAP, customer access token, dan X-DEVICE-ID."));
-    if(useCase==="B2B2C"&&value(snapUser??undefined,"customerTokenExpiresAt")&&Date.parse(value(snapUser??undefined,"customerTokenExpiresAt"))<=Date.now())return this.fail(res,clientError("Customer token kedaluwarsa. Perbarui melalui Keamanan sebelum testing."));
     const scenarios=await this.catalog(),scenarioId=input.scenarioId?String(input.scenarioId):null,scenario=scenarioId?scenarios.find(item=>item.id===scenarioId):null;
     if(scenarioId&&!scenario)return this.fail(res,clientError("Skenario tidak ditemukan."));
     if(scenario){

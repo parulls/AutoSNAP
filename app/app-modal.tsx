@@ -3,6 +3,7 @@
 import { type ReactNode, useEffect } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import UiIcon from "./ui-icon";
+import ModalBackButton from "./modal-back";
 
 type Props = {
   open: boolean;
@@ -58,6 +59,7 @@ export default function AppModal({ open, title, description, onClose, busy = fal
             onClick={(event) => event.stopPropagation()}
           >
             <div className="modal-header">
+              <ModalBackButton onClick={onClose} disabled={busy} />
               <div>
                 <h2 id={labelledBy}>{title}</h2>
                 {description && <p>{description}</p>}

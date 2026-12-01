@@ -134,9 +134,30 @@ export function uniqueEvidenceZipEntryNames(serviceNames: string[]) {
   });
 }
 
+/** ZIP download name: "Bukti", the module, then the Jakarta timestamp of that test. */
+export function evidenceZipFilename(testedAt: string, moduleName = "") {
+  const moduleLabel = sanitizeEvidenceFilenameBase(moduleName, "").trim();
+  const date = new Date(testedAt);
+  if (Number.isNaN(date.getTime())) return moduleLabel ? `Bukti ${moduleLabel}.zip` : "Bukti.zip";
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(item => item.type === type)?.value ?? "00";
+  const stamp = `${part("year")}-${part("month")}-${part("day")} ${part("hour")}.${part("minute")}.${part("second")}`;
+  return moduleLabel ? `Bukti ${moduleLabel} ${stamp}.zip` : `Bukti ${stamp}.zip`;
+}
+
 /** Content-Disposition with ASCII fallback + RFC 5987 UTF-8 filename*. */
 export function contentDispositionAttachment(filename: string) {
-  const safe = sanitizeEvidenceFilenameBase(filename.replace(/\.pdf$/i, "")) + (/\.pdf$/i.test(filename) ? ".pdf" : "");
+  const extension = /\.pdf$/i.test(filename) ? ".pdf" : /\.zip$/i.test(filename) ? ".zip" : "";
+  const safe = sanitizeEvidenceFilenameBase(filename.replace(/\.(pdf|zip)$/i, "")) + extension;
   const ascii = safe.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_") || "download.pdf";
   const encoded = encodeURIComponent(safe).replace(/['()]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;

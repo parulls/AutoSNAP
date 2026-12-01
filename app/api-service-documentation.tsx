@@ -1,8 +1,12 @@
 "use client";
 
+import dynamic from "next/dynamic";
+import type { Scenario } from "./service-scenarios";
 import { useState, type ReactNode } from "react";
 
-type HeaderField = { name: string; required: boolean; editable: boolean };
+const SwaggerOperation = dynamic(() => import("./swagger-operation"), { ssr: false, loading: () => <p role="status">Memuat Swagger UI…</p> });
+
+export type RequestHeaderField = { name: string; value: string; required: boolean; editable: boolean; sensitive: boolean; source?: "master" | "script" | "bearer"; hasDefault?: boolean };
 type ParameterField = { name: string; in: "query" | "path"; dataType: string; required: boolean; editable: boolean; defaultValue?: string; description?: string };
 type BodyConfig = { mode: string; template: string; editable: boolean; requiredFields: string[] | string; readOnlyFields: string[] | string };
 type ResponseCodeField = { httpStatus: number | string | null; code: string; message: string; description?: string };
@@ -11,6 +15,7 @@ type ResponseConfig = {
   expectedResponseCode: string | null;
   requiredFields?: string[] | string;
   schema?: Record<string, unknown> | string | null;
+  scenarios?: Scenario[];
   responseCodes?: ResponseCodeField[];
 };
 type ScriptField = { fn: string; header: string };
@@ -24,10 +29,12 @@ export type ApiServiceDocumentationData = {
   active?: boolean;
   method: string;
   endpoint: string;
-  headers: HeaderField[];
+  headers: RequestHeaderField[];
   parameters: ParameterField[];
   body: BodyConfig;
   authType: string;
+  authHeader?: string;
+  authIn?: "query" | "header";
   scripts: ScriptField[];
   response: ResponseConfig;
 };
@@ -132,9 +139,12 @@ function endpointInfo(endpoint: string) {
 function requestSnippet(service: ApiServiceDocumentationData) {
   const lines = [`${service.method} ${service.endpoint || "<endpoint>"} HTTP/1.1`];
   const scripted = new Set(service.scripts.map(item => item.header.toLowerCase()));
-  for (const header of service.headers) lines.push(`${header.name}: ${scripted.has(header.name.toLowerCase()) ? "<dibentuk otomatis>" : header.editable ? `<${header.name}>` : "<dikelola Admin>"}`);
+  for (const header of service.headers) {
+    const bearer = header.name.toLowerCase() === "authorization" && service.authType === "bearer";
+    const example = bearer ? "Bearer <access token request>" : scripted.has(header.name.toLowerCase()) ? "<dibentuk otomatis>" : `<${header.name}>`;
+    lines.push(`${header.name}: ${example}`);
+  }
   for (const script of service.scripts) if (!service.headers.some(header => header.name.toLowerCase() === script.header.toLowerCase())) lines.push(`${script.header}: <dibentuk otomatis>`);
-  if (service.authType !== "none" && !service.headers.some(header => header.name.toLowerCase() === "authorization")) lines.push("Authorization: <dikelola Admin>");
   if (service.body.mode === "json" && !service.headers.some(header => header.name.toLowerCase() === "content-type")) lines.push("Content-Type: application/json");
   if (service.body.mode !== "none" && service.body.template) lines.push("", service.body.template);
   return lines.join("\n");
@@ -153,10 +163,10 @@ function Access({ editable }: { editable: boolean }) {
   return <span className={`status-badge ${editable ? "running" : ""}`}>{editable ? "Diisi user" : "Dikelola Admin"}</span>;
 }
 
-export default function ApiServiceDocumentation({ service }: { service: ApiServiceDocumentationData }) {
-  const [tab, setTab] = useState<"Overview" | "Request" | "Response" | "Contoh">("Overview");
+export default function ApiServiceDocumentation({ service, onTryScenario, showSwagger = false }: { service: ApiServiceDocumentationData; onTryScenario?: (id: string) => void; showSwagger?: boolean }) {
+  const tabs = ["Overview", "Request", "Response", "Contoh", ...(showSwagger ? ["Swagger UI"] : [])] as const;
+  const [tab, setTab] = useState<(typeof tabs)[number]>("Overview");
   const requiredBody = new Set(names(service.body.requiredFields));
-  const readOnlyBody = new Set(names(service.body.readOnlyFields));
   const requestFields = service.body.mode === "json" ? bodyFields(service.body.template, requiredBody) : [];
   const schema = schemaObject(service.response.schema);
   const responseFields = schemaFields(schema);
@@ -177,9 +187,10 @@ export default function ApiServiceDocumentation({ service }: { service: ApiServi
     </div>
 
     <div className="tabs service-doc-tabs" role="tablist" aria-label="Dokumentasi API Service">
-      {(["Overview", "Request", "Response", "Contoh"] as const).map(item => <button key={item} type="button" role="tab" aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item}</button>)}
+      {tabs.map(item => <button key={item} type="button" role="tab" aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item}</button>)}
     </div>
 
+    {tab === "Swagger UI" && <SwaggerOperation service={service} />}
     {tab === "Overview" && <>
       {service.description && <p className="service-doc-description">{service.description}</p>}
       <section className="service-doc-card">
@@ -194,7 +205,7 @@ export default function ApiServiceDocumentation({ service }: { service: ApiServi
       </section>
       <section className="service-doc-card">
         <h3>Alur eksekusi</h3>
-        <ol className="service-doc-flow"><li>Isi field yang boleh diubah.</li><li>Backend membentuk auth dan function.</li><li>Request dikirim ke endpoint Admin.</li><li>Response divalidasi dan masuk History.</li></ol>
+        <ol className="service-doc-flow"><li>Isi input wajib dan header yang ingin diganti.</li><li>Backend memakai nilai request saat menghitung signature otomatis.</li><li>Request dikirim ke endpoint service.</li><li>Hasil validasi masuk History.</li></ol>
       </section>
     </>}
 
@@ -208,8 +219,8 @@ export default function ApiServiceDocumentation({ service }: { service: ApiServi
       ])} />}
       {!!service.headers.length && <DocTable title="Header" headers={["Nama", "Wajib", "Sumber nilai"]} rows={service.headers.map(header => [<strong key="name">{header.name}</strong>, header.required ? "Ya" : "Tidak", <Access key="access" editable={header.editable} />])} />}
       {service.body.mode !== "none" && <DocTable title={`Request body · ${service.body.mode.toUpperCase()}`} headers={["Field", "Tipe", "Wajib", "Akses", "Contoh"]} rows={requestFields.length ? requestFields.map(field => [
-        <code key="field">{field.path}</code>, field.type, field.required ? "Ya" : "Tidak", <Access key="access" editable={service.body.editable && !readOnlyBody.has(field.path)} />, field.example,
-      ]) : [[<span key="body">Body raw</span>, service.body.mode, requiredBody.size ? "Ya" : "Tidak", <Access key="access" editable={service.body.editable} />, "Lihat contoh"]]} />}
+        <code key="field">{field.path}</code>, field.type, field.required ? "Ya" : "Tidak", <Access key="access" editable />, field.example,
+      ]) : [[<span key="body">Body raw</span>, service.body.mode, requiredBody.size ? "Ya" : "Tidak", <Access key="access" editable />, "Lihat contoh"]]} />}
       {!service.parameters.length && !service.headers.length && service.body.mode === "none" && <p className="empty-note compact">Service ini tidak memiliki input request.</p>}
       {!!service.scripts.length && <section className="service-doc-card"><h3>Function otomatis</h3><div className="service-doc-functions">{service.scripts.map((script, index) => <span className="status-badge running" key={`${script.fn}-${script.header}-${index}`}>{functionNames[script.fn] ?? script.fn} → {script.header}</span>)}</div></section>}
     </>}
@@ -223,6 +234,7 @@ export default function ApiServiceDocumentation({ service }: { service: ApiServi
           {names(service.response.requiredFields).map(field => <span className="status-badge" key={field}>{field} wajib ada</span>)}
         </div>
       </section>
+      {!!service.response.scenarios?.length && <section className="service-doc-card"><h3>Skenario pengujian</h3><div className="scenario-cards">{service.response.scenarios.map(row => <article key={row.id} className="scenario-card"><header><strong>{row.name}</strong><span className={`status-badge ${row.kind === "negative" ? "failed" : "passed"}`}>{row.kind === "negative" ? "Negatif" : "Positif"}</span><span className="cell-caption">HTTP {row.httpStatus}</span></header><p>{row.description}</p><p className="helper">Response code {row.code || "—"} · {row.message || "—"}</p>{service.active && onTryScenario && <button type="button" className="text-button" onClick={() => onTryScenario(row.id)}>Gunakan skenario</button>}</article>)}</div></section>}
       {!!responseFields.length && <DocTable title="Response body" headers={["Field", "Tipe", "Wajib", "Deskripsi", "Contoh"]} rows={responseFields.map(field => [<code key="field">{field.path}</code>, field.type, field.required ? "Ya" : "Tidak", field.description || "—", field.example])} />}
       {!!responseCodes.length && <DocTable title="Daftar response code" headers={["HTTP", "Response code", "Message", "Keterangan"]} rows={responseCodes.map(item => [item.httpStatus || "—", <code key="code">{item.code}</code>, item.message, item.description || "—"])} />}
       {!responseFields.length && !responseCodes.length && <p className="empty-note compact">Schema dan daftar response code belum dikonfigurasi.</p>}

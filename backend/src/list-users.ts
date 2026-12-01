@@ -13,6 +13,7 @@ function toPublic(row: {
   email: string;
   name: string;
   role: string;
+  role_name?: string;
   active: boolean;
   privileges: unknown;
   created_at: string;
@@ -24,6 +25,7 @@ function toPublic(row: {
     email: row.email,
     name: row.name,
     role,
+    roleName: row.role_name || (role === "admin" ? "Admin" : role === "petugas" ? "Petugas" : role),
     active: row.active,
     privileges: normalizedPrivileges(row.privileges, role),
     createdAt: row.created_at,
@@ -39,7 +41,7 @@ export async function listUsers(db: DatabaseService, viewer: Viewer, input: Reco
 
   const search = String(input.search ?? "").trim().slice(0, 120);
   const roleFilter = String(input.role ?? "").trim().toLowerCase();
-  if (roleFilter && roleFilter !== "admin" && roleFilter !== "petugas") throw { status: 400, error: "Filter peran tidak valid." };
+  if (roleFilter && !/^[a-z][a-z0-9_]{0,39}$/.test(roleFilter)) throw { status: 400, error: "Filter peran tidak valid." };
   const activeRaw = String(input.active ?? "").trim().toLowerCase();
   if (activeRaw && activeRaw !== "true" && activeRaw !== "false" && activeRaw !== "1" && activeRaw !== "0") {
     throw { status: 400, error: "Filter status tidak valid." };
@@ -61,7 +63,7 @@ export async function listUsers(db: DatabaseService, viewer: Viewer, input: Reco
   }
 
   if (roleFilter) {
-    params.push(roleFilter);
+    params.push(roleFilter === "tester" ? "petugas" : roleFilter);
     clauses.push(`role=$${params.length}`);
   }
 
@@ -81,11 +83,13 @@ export async function listUsers(db: DatabaseService, viewer: Viewer, input: Reco
     email: string;
     name: string;
     role: string;
+    role_name: string;
     active: boolean;
     privileges: unknown;
     created_at: string;
   }>(
-    `SELECT id, username, email, name, role, active, privileges, created_at
+    `SELECT id, username, email, name, role, active, privileges, created_at,
+       COALESCE((SELECT name FROM autosnap_roles WHERE id = CASE WHEN LOWER(autosnap_users.role)='tester' THEN 'petugas' ELSE LOWER(autosnap_users.role) END), role) AS role_name
      FROM autosnap_users ${where}
      ORDER BY created_at DESC
      LIMIT $${params.length - 1} OFFSET $${params.length}`,

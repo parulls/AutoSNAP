@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Api, HistoryFilters, Item, Run, State } from "./model";
 import HistoryFilter from "./history-filter";
@@ -10,13 +10,16 @@ import { can } from "./privileges";
 import TestingProgress, { type TestProgress } from "./testing-progress";
 import PdfPreview from "./pdf-preview";
 import UiIcon from "./ui-icon";
-import { ApiError, fetchState } from "./api-client";
+import ModalBackButton from "./modal-back";
+import { fetchState } from "./api-client";
 import { buildClientSimulatorServiceName, thrownMessage } from "./client-simulator-name";
 import { CLIENT_SIMULATOR_SCENARIOS, clientSimulatorScenario, presentScenarioExpectation } from "./client-simulator-scenarios";
 import { evidencePdfFilenameForRun } from "./evidence-filename";
 import EvaluationNotice from "./evaluation-notice";
+import OptionalFields from "./optional-fields";
 import IconButton from "./icon-button";
 import { HistoryPager, HistoryToolbar, ResultSummary, pdfCountsOf } from "./testing-shared";
+import { useFocusedRun, useHistoryFocus, type WorkspaceFocus } from "./workspace-focus";
 
 const value=(row:Item|undefined,key:string)=>String(row?.data[key]??"");
 const fieldValue=(row:Item|undefined,key:string)=>value(row,key).trim();
@@ -32,14 +35,13 @@ function buildTimestamp(offsetMinutes:number,includeMillis:boolean,at=new Date()
   return `${local.getUTCFullYear()}-${pad(local.getUTCMonth()+1)}-${pad(local.getUTCDate())}T${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}:${pad(local.getUTCSeconds())}${ms}${sign}${pad(Math.floor(abs/60))}:${pad(abs%60)}`;
 }
 
-export default function ClientSimulatorPanel({state,api,reload,setError,setNotice,onOpenMasterData}:{state:State;api:Api;reload:()=>Promise<void>;setError:(s:string)=>void;setNotice:(s:string)=>void;onOpenMasterData?:(providerId?:string)=>void}){
+export default function ClientSimulatorPanel({state,api,reload,setError,setNotice,onOpenMasterData,focus=null}:{state:State;api:Api;reload:()=>Promise<void>;setError:(s:string)=>void;setNotice:(s:string)=>void;onOpenMasterData?:(providerId?:string)=>void;focus?:WorkspaceFocus|null}){
   const providers=state.records.filter(r=>r.kind==="sim_provider");
   const allServices=state.records.filter(r=>r.kind==="sim_service");
   const snapUsers=state.records.filter(r=>r.kind==="snap_user");
   const canViewAll=can(state.user,"history","view_all");
   const [providerId,setProviderId]=useState(""),[serviceId,setServiceId]=useState(""),[snapUserId,setSnapUserId]=useState(""),[scenarioId,setScenarioId]=useState(""),[scenarioAttempted,setScenarioAttempted]=useState(false),[confirmDuplicate,setConfirmDuplicate]=useState(false);
   const [customDraft,setCustomDraft]=useState({scenarioName:"",method:"POST",path:"",expectedHttpStatus:"",expectedCode:"",expectedMessage:""});
-  const [showCustomAdvanced,setShowCustomAdvanced]=useState(false);
   const provider=providers.find(p=>p.id===providerId);
   const services=allServices.filter(s=>s.parentId===providerId);
   const service=services.find(s=>s.id===serviceId);
@@ -51,7 +53,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
   const [partnerId,setPartnerId]=useState(""),[externalId,setExternalId]=useState(""),[deviceId,setDeviceId]=useState(""),[channelId,setChannelId]=useState("");
   const [headerTouched,setHeaderTouched]=useState({partnerId:false,deviceId:false,channelId:false,externalId:false,body:false});
   const appliedDefaults=useRef({partnerId:"",deviceId:"",channelId:"",externalId:"",body:"{}"});
-  const [busy,setBusy]=useState(false),[running,setRunning]=useState(false),[refreshing,setRefreshing]=useState(false),[progress,setProgress]=useState<TestProgress|null>(null);
+  const [busy,setBusy]=useState(false),[running,setRunning]=useState(false),[refreshing,setRefreshing]=useState(false),[progress,setProgress]=useState<TestProgress|null>(null),[progressKind,setProgressKind]=useState<"test"|"evidence">("test");
   const progressIdRef=useRef("");
   const [resultId,setResultId]=useState<string|null>(null);
   const [historyRange,setHistoryRange]=useState(()=>rangeForPeriod("today"));
@@ -64,14 +66,21 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
     return window.confirm(`${action} milik ${operatorLabel(run).text}. Tindakan akan dicatat pada audit log. Lanjutkan?`);
   };
   const retryLock=useRef(false);
-  const formLocked=running||refreshing;
+  const formLocked=running||refreshing||!!reprocessingId;
   useEffect(()=>{
     if(!selectedRun&&!testingError)return;
-    function onKey(event:KeyboardEvent){if(event.key==="Escape"&&!running){setSelectedRun(null);setTestingError(null);}}
+    function onKey(event:KeyboardEvent){
+      if(event.key!=="Escape"||running)return;
+      if(preview){setPreview(null);return;}
+      setSelectedRun(null);setTestingError(null);
+    }
     window.addEventListener("keydown",onKey);
     return ()=>window.removeEventListener("keydown",onKey);
-  },[selectedRun,testingError,running]);
+  },[selectedRun,testingError,preview,running]);
   const historyData=useHistory(api,historyRange,"simulator",historyQuery,offset,pageSize,state.runs,historyFilters);
+  const applyFocus=useCallback((next:WorkspaceFocus)=>{setHistoryRange(next.range);setHistoryFilters(current=>({...current,...next.filters}));setOffset(0);},[]);
+  const opened=useHistoryFocus(focus,"Client Simulator",applyFocus);
+  useFocusedRun(opened.pendingRunId,opened.stamp,historyData.runs,historyData.loading,api,setSelectedRun);
 
   function defaultsFrom(p:Item|undefined,s:Item|undefined){
     return {
@@ -116,7 +125,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
   }
   function resetRequest(){
     if(running)return;
-    setScenarioId("");setScenarioAttempted(false);setConfirmDuplicate(false);setShowCustomAdvanced(false);loadDefaults(provider,service);
+    setScenarioId("");setScenarioAttempted(false);setConfirmDuplicate(false);loadDefaults(provider,service);
   }
   function snapUserLabel(user:Item){
     const display=value(user,"displayUsername").trim();
@@ -150,7 +159,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
     if(!shownPartnerId.trim()){setError("X-PARTNER-ID wajib diisi pada penyedia atau API Service.");return;}
     const progressId=crypto.randomUUID();
     progressIdRef.current=progressId;
-    setBusy(true);setRunning(true);setResultId(null);setError("");setProgress({status:"queued",stage:"preparing",steps:[]});
+    setBusy(true);setRunning(true);setProgressKind("test");setResultId(null);setError("");setProgress({status:"queued",stage:"preparing",steps:[]});
     let polling=true,pollBusy=false;
     const timer=setInterval(async()=>{
       if(!polling||pollBusy)return;
@@ -186,7 +195,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
   }
 
   async function refreshPage(){
-    if(running||refreshing)return;
+    if(running||refreshing||reprocessingId)return;
     setRefreshing(true);setResultId(null);setSelectedRun(null);setTestingError(null);setError("");setNotice("");
     try{
       // Reload Master Data + History + PDF status. Never re-run the API request.
@@ -223,18 +232,36 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
   function officialActivity(value:string){return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)||/^\d{4,18}$/.test(value);}
   function pendingEvidence(run:Run){return pdfsOf(run).filter(item=>officialActivity(item.activityId)&&!item.pdfReady);}
   async function retryEvidence(run:Run,activityId:string){
-    if(retryLock.current||running||!officialActivity(activityId))return;
-    retryLock.current=true;setReprocessingId(`${run.id}:${activityId}`);setTestingError(null);
+    if(retryLock.current||running||!!reprocessingId||!officialActivity(activityId))return;
+    if(!confirmCrossUser(run,"Proses ulang bukti"))return;
+    retryLock.current=true;
+    const progressId=crypto.randomUUID();
+    progressIdRef.current=progressId;
+    setProgressKind("evidence");
+    setSelectedRun(null);setPreview(null);setTestingError(null);setError("");setNotice("");
+    setReprocessingId(`${run.id}:${activityId}`);
+    setProgress({status:"queued",stage:"pdf_reprocessing",steps:[]});
+    let polling=true,pollBusy=false;
+    const timer=setInterval(async()=>{
+      if(!polling||pollBusy)return;
+      pollBusy=true;
+      try{const next=await api("getProgress",{id:progressId}) as unknown as TestProgress;if(polling)setProgress(next);}catch{/* the row appears after the server accepts the retry */}
+      finally{pollBusy=false;}
+    },700);
     try{
-      const result=await api("retryAspiEvidence",{id:run.id,activityId,confirmCrossUser:run.operator_id!==state.user?.id});
+      const result=await api("retryAspiEvidence",{id:run.id,activityId,progressId,confirmCrossUser:run.operator_id!==state.user?.id});
+      try{setProgress(await api("getProgress",{id:progressId}) as unknown as TestProgress);}catch{/* keep the last poll */}
       const stored=Number(result.stored??0),required=Number(result.required??0);
-      setNotice(result.status==="FAILED"?`PDF ${stored}/${required} tersimpan. Status tetap FAILED karena validasi sebelumnya gagal.`:`Bukti PDF ${stored}/${required}. Status pengujian tetap ${String(result.status??run.status)}. Transaksi tidak dikirim ulang.`);
+      if(result.status==="CANCELLED")setNotice("Pengambilan bukti dibatalkan. Transaksi tidak dikirim ulang.");
+      else setNotice(result.status==="FAILED"?`PDF ${stored}/${required} tersimpan. Status tetap FAILED karena validasi sebelumnya gagal.`:`Bukti PDF ${stored}/${required}. Status pengujian tetap ${String(result.status??run.status)}. Transaksi tidak dikirim ulang.`);
       await reload();historyData.refresh();
     }catch(error){
       const message=(error as Error).message;
-      const unresolved=error instanceof ApiError&&(error.code==="ACTIVITY_ID_UNRESOLVED"||error.code==="ASPI_ACTIVITY_NOT_FOUND");
-      setTestingError({summary:unresolved?"Activity ID belum dapat diverifikasi.":"Proses ulang bukti gagal.",technical:message,suggestion:error instanceof ApiError&&error.code==="ASPI_SESSION_EXPIRED"?"Login ulang diperlukan sebelum mengambil bukti. Transaksi tidak dijalankan ulang.":"PDF yang sudah tersimpan tetap aman. Transaksi tidak dijalankan ulang."});
-    }finally{retryLock.current=false;setReprocessingId("");}
+      let logged=false;
+      try{const current=await api("getProgress",{id:progressId}) as unknown as TestProgress;setProgress(current);logged=current.steps.length>0;}catch{logged=false;}
+      if(!logged)setProgress(current=>({status:"failed",stage:"finished",steps:[...(current?.steps??[]),{stage:"pdf_reprocessing",status:"failed",detail:message,at:new Date().toISOString()}]}));
+      setError(message);
+    }finally{polling=false;clearInterval(timer);retryLock.current=false;setReprocessingId("");}
   }
   function pdfsOf(run:Run){
     const request=object(run.request)?run.request:null;
@@ -285,7 +312,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
         <label className="form-field"><span>User SNAP *</span><select required aria-label="User SNAP" disabled={formLocked} value={snapUserId} onChange={e=>setSnapUserId(e.target.value)}><option value="">Pilih User SNAP</option>{snapUsers.map(user=><option key={user.id} value={user.id}>{snapUserLabel(user)}</option>)}</select></label>
         <label className="form-field"><span>Penyedia Client Simulator *</span><select required aria-label="Penyedia Client Simulator" disabled={formLocked} value={providerId} onChange={e=>{const id=e.target.value;const nextProvider=providers.find(x=>x.id===id);setProviderId(id);setServiceId("");loadDefaults(nextProvider,undefined);}}><option value="">Pilih penyedia</option>{providers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <label className="form-field"><span>API Service *</span><select required aria-label="API Service" disabled={formLocked||!providerId||!services.length} value={serviceId} onChange={e=>{const id=e.target.value;const nextProvider=providers.find(x=>x.id===providerId);const nextService=services.find(s=>s.id===id);setServiceId(id);loadDefaults(nextProvider,nextService);}}><option value="">{services.length?"Pilih service":"Belum ada service"}</option>{services.map(s=><option key={s.id} value={s.id}>{s.name} - {value(s,"method")||"POST"} {value(s,"path")||value(s,"serviceUrl")}</option>)}</select></label>
-        <label className="form-field"><span>Skenario Pengujian *</span><select aria-label="Skenario Pengujian" aria-invalid={scenarioError?true:undefined} disabled={formLocked} value={scenarioId} onChange={e=>{const next=e.target.value;setScenarioId(next);setConfirmDuplicate(false);if(next==="CUSTOM"){loadDefaults(provider,service);setShowCustomAdvanced(false);}}}>
+        <label className="form-field"><span>Skenario Pengujian *</span><select aria-required="true" aria-label="Skenario Pengujian" aria-invalid={scenarioError?true:undefined} disabled={formLocked} value={scenarioId} onChange={e=>{const next=e.target.value;setScenarioId(next);setConfirmDuplicate(false);if(next==="CUSTOM"){loadDefaults(provider,service);}}}>
           <option value="">Pilih Skenario</option>
           {CLIENT_SIMULATOR_SCENARIOS.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}
         </select>{scenarioError&&<small className="field-error" role="alert">{scenarioError}</small>}</label>
@@ -303,8 +330,10 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
           <label className="form-field"><span>HTTP Method *</span><select aria-label="HTTP Method Lainnya" disabled={formLocked} value={customDraft.method} onChange={e=>setCustomDraft(old=>({...old,method:e.target.value}))}><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option></select></label>
           <label className="form-field"><span>Service Endpoint *</span><input aria-label="Service Endpoint Lainnya" disabled={formLocked} value={customDraft.path} onChange={e=>setCustomDraft(old=>({...old,path:e.target.value}))} placeholder="/api/v1.0/..."/></label>
           <label className="form-field"><span>Expected HTTP Status *</span><input aria-label="Expected HTTP Status Lainnya" inputMode="numeric" disabled={formLocked} value={customDraft.expectedHttpStatus} onChange={e=>setCustomDraft(old=>({...old,expectedHttpStatus:e.target.value}))} placeholder="200"/></label>
+          <OptionalFields title="Ekspektasi body opsional">
           <label className="form-field"><span>Expected SNAP Code</span><input aria-label="Expected SNAP Code Lainnya" inputMode="numeric" maxLength={7} disabled={formLocked} value={customDraft.expectedCode} onChange={e=>setCustomDraft(old=>({...old,expectedCode:e.target.value}))} placeholder="200xxxx"/></label>
           <label className="form-field wide"><span>Expected Response Message</span><input aria-label="Expected Response Message Lainnya" disabled={formLocked} value={customDraft.expectedMessage} onChange={e=>setCustomDraft(old=>({...old,expectedMessage:e.target.value}))}/></label>
+          </OptionalFields>
         </div>
       </>}
       {expectation&&scenarioId!=="CUSTOM"&&<section aria-label="Expected Result"><h3>Expected Result</h3><dl className="expected-result"><div><dt>HTTP Status</dt><dd>{expectation.http}</dd></div><div><dt>SNAP Code</dt><dd>{expectation.code||`${expectation.pattern} · opsional`}</dd></div><div><dt>Response Message</dt><dd>{expectation.message||"—"}</dd></div></dl><p className="helper">{selectedScenario?selectedScenario.summary:"Pilih skenario pengujian terlebih dahulu."}</p></section>}
@@ -315,7 +344,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
         <div className="form-grid">
           <label className="form-field"><span>Access Token URI</span><input readOnly value={accessTokenUri}/></label>
           <label className="form-field"><span>Service URI</span><input readOnly aria-label="Service URI" value={scenarioId==="CUSTOM"?(provider&&customDraft.path?`${value(provider,"baseUrl").replace(/\/$/,"")}${customDraft.path}`:"Isi Service Endpoint di atas"):(service?serviceUri:"Pilih API Service")}/></label>
-          {(scenarioId!=="CUSTOM"||showCustomAdvanced)&&(
+          <OptionalFields title="Override header dan timestamp">
           <div className="timestamp-field wide">
             <label className="form-field"><span>X-TIMESTAMP</span><input disabled={formLocked} value={timestamp} onChange={e=>setTimestamp(e.target.value)} spellCheck={false}/></label>
             <div className="timestamp-controls">
@@ -327,17 +356,17 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
               <label className="timestamp-millis"><input type="checkbox" disabled={formLocked} checked={includeMillis} onChange={e=>{setIncludeMillis(e.target.checked);setTimestamp(buildTimestamp(offsetMinutes,e.target.checked,new Date(Date.now()+120_000)));}}/><span>Milidetik</span></label>
             </div>
           </div>
-          )}
-          {scenarioId==="CUSTOM"&&<div className="wide"><button type="button" className="text-button" disabled={formLocked} onClick={()=>setShowCustomAdvanced(v=>!v)}>{showCustomAdvanced?"Sembunyikan":"Tampilkan"} pengaturan timestamp</button></div>}
+
           <label className="form-field"><span>X-PARTNER-ID</span><input aria-label="X-PARTNER-ID" disabled={formLocked} value={shownPartnerId} onChange={e=>{setHeaderTouched(old=>({...old,partnerId:true}));setPartnerId(e.target.value);}}/></label>
           <label className="form-field"><span>X-EXTERNAL-ID</span><input aria-label="X-EXTERNAL-ID" readOnly={scenarioId==="DUPLICATE_EXTERNAL_ID"} disabled={formLocked||scenarioId==="DUPLICATE_EXTERNAL_ID"} value={scenarioId==="DUPLICATE_EXTERNAL_ID"?"Dibuat otomatis saat dijalankan":shownExternalId} onChange={e=>{setHeaderTouched(old=>({...old,externalId:true}));setExternalId(e.target.value);}} placeholder="Kosongkan untuk generate otomatis" title={scenarioId==="DUPLICATE_EXTERNAL_ID"?"Baseline bank lalu request ASPI memakai External ID yang sama.":undefined}/></label>
           <label className="form-field"><span>X-DEVICE-ID</span><input aria-label="X-DEVICE-ID" disabled={formLocked} value={shownDeviceId} onChange={e=>{setHeaderTouched(old=>({...old,deviceId:true}));setDeviceId(e.target.value);}}/></label>
           <label className="form-field"><span>CHANNEL-ID</span><input aria-label="CHANNEL-ID" disabled={formLocked} value={shownChannelId} onChange={e=>{setHeaderTouched(old=>({...old,channelId:true}));setChannelId(e.target.value);}}/></label>
+          </OptionalFields>
           {service&&<label className="form-field wide"><span>Request Body (JSON)</span><textarea aria-label="Request Body (JSON)" rows={8} spellCheck={false} disabled={formLocked} value={shownBody} onChange={e=>{setHeaderTouched(old=>({...old,body:true}));setBody(e.target.value);}}/></label>}
         </div>
-        {scenarioId==="DUPLICATE_EXTERNAL_ID"&&<label className="check-row wide"><input type="checkbox" checked={confirmDuplicate} disabled={formLocked} onChange={e=>setConfirmDuplicate(e.target.checked)}/><span>Konfirmasi<small className="helper">Satu baseline ke bank, lalu satu request ASPI dengan External ID yang sama.</small></span></label>}
+        {scenarioId==="DUPLICATE_EXTERNAL_ID"&&<label className="check-row wide"><input type="checkbox" checked={confirmDuplicate} disabled={formLocked} onChange={e=>setConfirmDuplicate(e.target.checked)}/><span>Konfirmasi *<small className="helper">Satu baseline ke bank, lalu satu request ASPI dengan External ID yang sama.</small></span></label>}
         {(scenarioId==="INVALID_ACCESS_TOKEN"||scenarioId==="INVALID_SIGNATURE"||scenarioId==="UNKNOWN_CLIENT")&&<p className="helper">Mutasi hanya pada request API Service.</p>}
-        <div className="form-actions"><button type="button" className="secondary-button" disabled={formLocked} onClick={resetRequest}>Reset Body</button><button className="primary-button" disabled={busy||refreshing}>{busy?"Menjalankan...":"Jalankan Testing"}</button></div>
+        <div className="form-actions"><button type="button" className="secondary-button" disabled={formLocked} onClick={resetRequest}>Reset Body</button><button className="primary-button" disabled={formLocked||busy}>{reprocessingId?"Mengambil bukti...":busy?"Menjalankan...":"Jalankan Testing"}</button></div>
       </>}
       {!snapUsers.length&&<p className="helper">Belum ada User SNAP. Tambahkan di Master Data beserta email dan password portal ASPI.</p>}
       {!providers.length&&<p className="helper">Belum ada Penyedia. Tambahkan di Master Data → Penyedia Client Simulator.</p>}
@@ -349,7 +378,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
         {pendingEvidence(latest).map(item=><button type="button" className="secondary-button" key={item.activityId} disabled={formLocked||reprocessingId===`${latest.id}:${item.activityId}`} onClick={()=>void retryEvidence(latest,item.activityId)}>{reprocessingId===`${latest.id}:${item.activityId}`?"Mengambil bukti...":"Proses Ulang Bukti"}</button>)}
       </div>:undefined}/>
 
-    {progress&&<TestingProgress product="Client Simulator" progress={progress} running={running} formReady={!running} onCancel={async()=>{await api("cancelRun",{id:progressIdRef.current});}} onClose={()=>setProgress(null)} onRetryEvidence={undefined}/>}
+    {progress&&<TestingProgress product="Client Simulator" kind={progressKind} progress={progress} running={running||!!reprocessingId} formReady={!running&&!reprocessingId} onCancel={async()=>{await api("cancelRun",{id:progressIdRef.current});}} onClose={()=>setProgress(null)} onRetryEvidence={undefined}/>}
 
     <section className="card history-card">
       <div className="section-header"><div><h2>History Testing</h2></div>
@@ -381,7 +410,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
     </section>
 
     {preview&&<PdfPreview runId={preview.runId} activityId={preview.activityId} fileName={preview.fileName} confirmCrossUser={preview.confirmCrossUser===true} onClose={()=>setPreview(null)}/>}
-    {testingError&&<div className="modal-backdrop error-layer"><section className="card edit-modal error-dialog" role="alertdialog" aria-modal="true" aria-labelledby="sim-error-title"><div className="modal-header"><div><h2 id="sim-error-title">{testingError.summary}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" onClick={()=>setTestingError(null)}><UiIcon name="close"/></button></div><div className="modal-body"><dl><div><dt>Penjelasan</dt><dd>{testingError.technical}</dd></div><div><dt>Saran</dt><dd>{testingError.suggestion}</dd></div></dl></div><div className="modal-footer"><button type="button" className="secondary-button" onClick={()=>setTestingError(null)}>Tutup</button></div></section></div>}
+    {testingError&&<div className="modal-backdrop error-layer"><section className="card edit-modal error-dialog" role="alertdialog" aria-modal="true" aria-labelledby="sim-error-title"><div className="modal-header"><ModalBackButton onClick={()=>setTestingError(null)}/><div><h2 id="sim-error-title">{testingError.summary}</h2></div><button type="button" className="close-button" aria-label="Tutup dialog" title="Tutup dialog" onClick={()=>setTestingError(null)}><UiIcon name="close"/></button></div><div className="modal-body"><dl><div><dt>Penjelasan</dt><dd>{testingError.technical}</dd></div><div><dt>Saran</dt><dd>{testingError.suggestion}</dd></div></dl></div><div className="modal-footer"><button type="button" className="secondary-button" onClick={()=>setTestingError(null)}>Tutup</button></div></section></div>}
     {selectedRun&&<ClientSimulatorDetailModal
       run={selectedRun}
       running={running}
@@ -412,7 +441,7 @@ function ClientSimulatorDetailModal({run,running,reprocessingId,downloadingId,on
   const errors=request&&Array.isArray(request.evidenceErrors)?request.evidenceErrors:[];
   const activityIds=pdfs.filter(item=>officialActivity(item.activityId)).map(item=>item.activityId);
   return createPortal(<div className="modal-backdrop" onClick={event=>{if(event.target===event.currentTarget)onClose();}}><div className="card edit-modal run-modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="sim-detail-title" onClick={event=>event.stopPropagation()}>
-    <div className="modal-header"><div><h2 id="sim-detail-title">Detail</h2><p>{title}</p></div><button type="button" className="close-button" aria-label="Tutup" onClick={onClose}><UiIcon name="close"/></button></div>
+    <div className="modal-header"><ModalBackButton onClick={onClose}/><div><h2 id="sim-detail-title">Detail</h2><p>{title}</p></div><button type="button" className="close-button" aria-label="Tutup" onClick={onClose}><UiIcon name="close"/></button></div>
     <div className="modal-body">
       <EvaluationNotice run={run}/>
       <section className="detail-summary" aria-label="Ringkasan pengujian">

@@ -70,7 +70,7 @@ test("HIT_API signer URL rejects non-HTTPS and private hosts",async()=>{
   assert.equal(aspiSignatureTarget("https://apidevportal.aspi-indonesia.or.id/api-services/keamanan","auth").path,"/api/v1.0/utilities/signature-auth");
   assert.equal(aspiSignatureTarget("https://apidevportal.aspi-indonesia.or.id/api-services/keamanan","service").path,"/api/v1.0/utilities/signature-service");
   assert.equal(aspiSignatureTarget("https://signer.example.com/sign","auth"),null);
-  const {snapUtilityKind,snapUtilityRequest,toAspiPrivateKey}=await loadSigning();
+  const {snapUtilityKind,snapUtilityRequest,toAspiPrivateKey,normalizeHitApiPrivateKey}=await loadSigning();
   assert.equal(snapUtilityKind("https://dev.banksumut.co.id/snapgov/api/v1.0.0/utilities/signature-auth"),"auth");
   assert.equal(snapUtilityKind("https://apidevportal.aspi-indonesia.or.id/api-services/keamanan"),null);
   assert.equal(snapUtilityKind("https://signer.example.com/api/v1.0/utilities/signature-service"),"service");
@@ -87,6 +87,12 @@ test("HIT_API signer URL rejects non-HTTPS and private hosts",async()=>{
   const pkcs1=privateKey.export({type:"pkcs1",format:"der"}).toString("base64");
   assert.equal(toAspiPrivateKey(pem),pkcs1);
   assert.equal(toAspiPrivateKey(pkcs1),pkcs1);
+  const pkcs8=privateKey.export({type:"pkcs8",format:"der"}).toString("base64");
+  assert.notEqual(pkcs8,pkcs1);
+  assert.equal(normalizeHitApiPrivateKey(pkcs8),pkcs8);
+  assert.equal(normalizeHitApiPrivateKey(pem),pkcs1);
+  assert.equal(normalizeHitApiPrivateKey(pkcs1.slice(0,50),pem),pkcs1);
+  assert.throws(()=>normalizeHitApiPrivateKey(pkcs1.slice(0,50)),(err)=>/terpotong/i.test(err?.error)&&/50 karakter/.test(err?.error));
   assert.equal(pem.includes("BEGIN"),true);
   assert.equal(pkcs1.includes("BEGIN"),false);
   assert.equal(aspiSignatureTarget("https://apidevportal.aspi-indonesia.or.id/api-services/keamanan#/Keamanan/post_api_v1_0_utilities_signature_auth","auth").path,"/api/v1.0/utilities/signature-auth");

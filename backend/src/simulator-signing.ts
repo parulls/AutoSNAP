@@ -44,10 +44,20 @@ export function shiftTimestamp(iso:string,deltaMinutes:number){
   return isoTimestamp({offsetMinutes,includeMillis},new Date(base+deltaMinutes*60_000));
 }
 
+export function normalizeRsaPem(value: string) {
+  // Text inputs in older editors removed all newlines from pasted PEM.
+  const text = value.replace(/\\r\\n|\\n|\\r/g, "\n").trim();
+  const match = /^-----BEGIN ((?:RSA )?PRIVATE KEY)-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END \1-----$/.exec(text);
+  if (match) {
+    const pem = ['-----BEGIN ' + match[1] + '-----', match[2].replace(/\s+/g, ""), '-----END ' + match[1] + '-----'].join("\n");
+    try { if (createPrivateKey(pem).asymmetricKeyType === "rsa") return pem; } catch { /* report a credential-safe error below */ }
+  }
+  throw { error: "Private Key PEM harus berupa kunci privat RSA PKCS#1 atau PKCS#8 lengkap tanpa passphrase.", status: 400 };
+}
+
 /** Equivalent of getXSignatureAccessTokenFunction(): RSA-SHA256(clientKey|xTimestamp). */
 export function getXSignatureAccessTokenFunction(privateKeyPem:string,clientKey:string,xTimestamp:string,encoding:"base64"|"hex"="base64"){
-  if(!privateKeyPem.includes("PRIVATE KEY"))throw {error:"Private Key PEM tidak valid untuk signature Access Token.",status:400};
-  return rsaSignature(privateKeyPem,`${clientKey}|${xTimestamp}`,encoding);
+  return rsaSignature(normalizeRsaPem(privateKeyPem),`${clientKey}|${xTimestamp}`,encoding);
 }
 
 /** Equivalent of getXSignatureServiceFunction(): HMAC-SHA512 SNAP string-to-sign. */
@@ -67,7 +77,7 @@ export function toAspiPrivateKey(value:string){
   if(!trimmed)throw {error:"Private Key untuk Signature Authentication kosong.",status:400};
   let parsed:KeyObject|undefined;
   if(trimmed.includes("BEGIN")||trimmed.includes("PRIVATE KEY")){
-    try{parsed=createPrivateKey(trimmed);}catch{throw {error:"Private Key PEM tidak bisa diubah menjadi base64. Periksa teksnya, termasuk BEGIN dan END.",status:400};}
+    try{parsed=createPrivateKey(normalizeRsaPem(trimmed));}catch{throw {error:"Private Key PEM tidak bisa diubah menjadi base64. Periksa teksnya, termasuk BEGIN dan END.",status:400};}
   }else{
     const compact=trimmed.replace(/\s+/g,"");
     if(!/^[A-Za-z0-9+/=]+$/.test(compact))throw {error:"Private Key Signature Authentication harus PEM atau base64.",status:400};
@@ -78,7 +88,40 @@ export function toAspiPrivateKey(value:string){
     if(!parsed)throw {error:"Private Key Signature Authentication belum berupa kunci yang utuh, jadi tidak bisa diubah menjadi base64.",status:400};
   }
   if(!parsed)throw {error:"Private Key untuk Signature Authentication kosong.",status:400};
+  if(parsed.asymmetricKeyType!=="rsa")throw {error:"Private Key Signature Authentication harus RSA.",status:400};
   return parsed.export({type:"pkcs1",format:"der"}).toString("base64");
+}
+
+function derDeclaredSize(der:Buffer){
+  if(der.length<2||der[0]!==0x30)return 0;
+  const marker=der[1];
+  if(marker<0x80)return 2+marker;
+  const count=marker&0x7f;
+  if(count<1||count>3||der.length<2+count)return 0;
+  let length=0;
+  for(let index=0;index<count;index+=1)length=(length<<8)|der[2+index];
+  return 2+count+length;
+}
+
+/** HIT API Private_Key is one-line RSA base64. A complete base64 key is kept as entered. PEM text is converted. A cut-off prefix is completed only when it matches the provider Function key. */
+export function normalizeHitApiPrivateKey(value:string,relatedPem=""){
+  const trimmed=value.trim();
+  if(!trimmed)throw {error:"Private Key Signature Authentication kosong.",status:400};
+  if(/BEGIN|PRIVATE KEY/i.test(trimmed))return toAspiPrivateKey(trimmed);
+  const compact=trimmed.replace(/\s+/g,"");
+  if(!/^[A-Za-z0-9+/=]+$/.test(compact))throw {error:"Private Key Signature Authentication harus base64 satu baris.",status:400};
+  try{toAspiPrivateKey(compact);return compact;}catch{/* a short prefix is completed below when it belongs to the stored PEM */}
+  const declared=derDeclaredSize(Buffer.from(compact,"base64"));
+  const needed=declared>0?Math.ceil(declared/3)*4:0;
+  const related=relatedPem.trim();
+  if(related&&compact.length>=32){
+    try{
+      const full=toAspiPrivateKey(related);
+      if(full.startsWith(compact)&&full.length>compact.length)return full;
+    }catch{/* the Function key cannot supply the missing tail */}
+  }
+  if(needed>compact.length)throw {error:`Private Key Signature Authentication terpotong. Yang dimasukkan ${compact.length} karakter, kunci ini butuh ${needed} karakter. Tempel seluruh base64 sampai habis.`,status:400};
+  throw {error:"Private Key Signature Authentication harus base64 RSA satu baris yang utuh.",status:400};
 }
 
 /** Direct SNAP utility path on any host, including v1.0 and v1.0.0. The ASPI documentation page is not this path. */

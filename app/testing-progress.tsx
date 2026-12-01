@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState} from "react";
 import UiIcon from "./ui-icon";
+import ModalBackButton from "./modal-back";
 
 export type ProgressStep={stage:string;status:string;detail?:string;at?:string};
 export type TestProgress={status:string;stage:string;steps:ProgressStep[]};
@@ -11,7 +12,7 @@ const stageLabels:Record<string,string>={
   preparing:"Menyiapkan pengujian",
   signature_auth:"Memeriksa tanda tangan autentikasi",
   access_token:"Mengambil akses token",
-  customer_token:"Mengambil token nasabah (B2B2C)",
+  customer_token:"Token nasabah tidak digunakan",
   signature_service:"Menyiapkan tanda tangan layanan",
   api_request:"Mengirim permintaan ke layanan",
   duplicate_baseline:"Menyiapkan data pembanding di bank",
@@ -57,25 +58,29 @@ type Props={
   onClose:()=>void;
   onRetryEvidence?:()=>Promise<void>|void;
   product?:string;
+  kind?: "test" | "evidence";
 };
 
-export default function TestingProgress({progress,running,formReady,accountBusy=false,onCancel,onClose,onRetryEvidence,product="Dev Site"}:Props){
+export default function TestingProgress({progress,running,formReady,accountBusy=false,onCancel,onClose,onRetryEvidence,product="Dev Site",kind="test"}:Props){
   const end=useRef<HTMLDivElement>(null),[cancelRequested,setCancelRequested]=useState(false),[cancelError,setCancelError]=useState("");
   const stopping=cancelRequested&&running;
   const ownActive=running||progress.status==="cancel_requested";
   const canClose=!ownActive;
+  const evidence=kind==="evidence";
   const statusText=ownActive
     ?(stopping||progress.status==="cancel_requested"
-      ?"Sedang menghentikan pengujian…"
+      ?(evidence?"Sedang menghentikan pengambilan bukti…":"Sedang menghentikan pengujian…")
       :progress.stage==="finalizing"
         ?"Menyelesaikan pengujian dan melepas sesi portal…"
-        :"Pengujian sedang berlangsung")
+        :evidence
+          ?"Pengambilan ulang bukti sedang berlangsung. Request API tidak dikirim ulang."
+          :"Pengujian sedang berlangsung")
     :progress.status==="unknown"
-      ?"Status pengujian belum dapat dipastikan"
+      ?"Status belum dapat dipastikan"
       :formReady
-        ?"Pengujian selesai. Formulir siap dipakai lagi."
+        ?(evidence?"Pengambilan bukti selesai. Formulir siap dipakai lagi.":"Pengujian selesai. Formulir siap dipakai lagi.")
         :accountBusy
-          ?"Pengujian selesai, tetapi formulir masih terkunci karena akun portal sedang dipakai proses lain."
+          ?(evidence?"Pengambilan bukti selesai, tetapi formulir masih terkunci karena akun portal sedang dipakai proses lain.":"Pengujian selesai, tetapi formulir masih terkunci karena akun portal sedang dipakai proses lain.")
           :`Menunggu formulir ${product} siap dipakai kembali…`;
 
   useEffect(()=>{end.current?.scrollIntoView({block:"nearest"});},[progress.steps.length,cancelError,statusText]);
@@ -94,23 +99,25 @@ export default function TestingProgress({progress,running,formReady,accountBusy=
   return <div className="modal-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!canClose){event.preventDefault();event.stopPropagation();}}} onClick={event=>{if(event.target===event.currentTarget){if(!canClose){event.preventDefault();return;}onClose();}}}>
     <section className="card edit-modal testing-terminal-modal run-modal" role="dialog" aria-modal="true" aria-labelledby="terminal-title" onClick={event=>event.stopPropagation()}>
       <div className="modal-header">
+        <ModalBackButton onClick={onClose} disabled={!canClose}/>
         <div>
-          <h2 id="terminal-title">Proses pengujian</h2>
+          <h2 id="terminal-title">{evidence?"Proses ulang bukti":"Proses pengujian"}</h2>
           <p>{statusText}</p>
         </div>
         <button type="button" className="close-button" onClick={onClose} disabled={!canClose} aria-label="Tutup" title={canClose?(formReady?"Tutup":"Tutup jendela (formulir masih terkunci)"):"Tidak dapat ditutup selama pengujian berjalan"}><UiIcon name="close"/></button>
       </div>
       <div className="modal-body">
         <div className="testing-terminal" role="log" aria-live="polite" aria-relevant="additions" tabIndex={0}>
-          <div className="terminal-heading">Catatan langkah pengujian</div>
+          <div className="terminal-heading">{evidence?"Catatan proses ulang bukti":"Catatan langkah pengujian"}</div>
           {!progress.steps.length&&<div className="terminal-pending">Menunggu pembaruan proses…</div>}
           {progress.steps.map((step,index)=>{
             const time=step.at?new Date(step.at).toLocaleTimeString("id-ID",{timeZone:"Asia/Jakarta",hour12:false}):"--:--:--";
+            const label=evidence&&step.stage==="finished"?"Pengambilan bukti selesai":stageLabel(step.stage);
             const detail=step.detail?.trim();
             return <div key={`${index}-${step.at??""}`} className={`terminal-line ${step.status}`}>
               <time>{time}</time>
               <span className="terminal-level">{statusLabel(step.status)}</span>
-              <span>{stageLabel(step.stage)}{detail?` — ${detail}`:""}</span>
+              <span>{label}{detail?` — ${detail}`:""}</span>
             </div>;
           })}
           {cancelError&&<div className="terminal-line failed"><span className="terminal-level">Gagal</span><span>Pembatalan tidak berhasil — {cancelError}</span></div>}
@@ -120,7 +127,7 @@ export default function TestingProgress({progress,running,formReady,accountBusy=
       </div>
       <div className="modal-footer terminal-actions">
         {ownActive
-          ?<><span>Permintaan yang sudah terkirim tetap tercatat di riwayat.</span><button type="button" className="danger-button" disabled={stopping||progress.status==="cancel_requested"} onClick={()=>void cancel()}>{stopping||progress.status==="cancel_requested"?"Menghentikan…":"Batalkan pengujian"}</button></>
+          ?<><span>{evidence?"Request API tidak dikirim ulang. PDF yang sudah tersimpan tetap aman.":"Permintaan yang sudah terkirim tetap tercatat di riwayat."}</span><button type="button" className="danger-button" disabled={stopping||progress.status==="cancel_requested"} onClick={()=>void cancel()}>{stopping||progress.status==="cancel_requested"?"Menghentikan…":evidence?"Batalkan pengambilan":"Batalkan pengujian"}</button></>
           :<>
             {onRetryEvidence&&formReady&&<button type="button" className="secondary-button" onClick={()=>void onRetryEvidence()}>Ambil ulang bukti</button>}
             {!canClose&&<span>{`Menunggu formulir ${product} siap dipakai kembali…`}</span>}

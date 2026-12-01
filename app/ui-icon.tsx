@@ -26,12 +26,14 @@ import {
   Users,
   X,
   ChevronDown,
+  ArrowLeft,
   ArrowRight,
   CircleAlert,
   CircleCheck,
   CircleDashed,
   Clock3,
   Copy,
+  KeyRound,
   Network,
 } from "lucide-react";
 
@@ -42,6 +44,7 @@ const icons = {
   logout: LogOut,
   shield: ShieldCheck,
   arrow: ArrowRight,
+  back: ArrowLeft,
   close: X,
   eye: Eye,
   eyeOff: EyeOff,
@@ -68,6 +71,7 @@ const icons = {
   clock: Clock3,
   copy: Copy,
   network: Network,
+  key: KeyRound,
 } as const satisfies Record<string, LucideIcon>;
 
 export type UiIconName = keyof typeof icons;

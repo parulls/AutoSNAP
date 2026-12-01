@@ -16,21 +16,25 @@ export function aspiPdfViewport(){
   const deviceScaleFactor=Math.min(2,Math.max(1,Number(process.env.AUTOSNAP_PDF_DEVICE_SCALE??1)||1));
   return {width,height,deviceScaleFactor};
 }
-export function aspiAccountLease(user:{data?:Record<string,unknown>},environment:string){
+/** One portal login per SNAP user. The host is ignored so two environments cannot open two sessions for the same account. */
+export function aspiAccountLease(user:{data?:Record<string,unknown>},_environment?:string){
   const data=user.data??{};
-  const identity=String(data.email??data.username??"").toLowerCase();
-  return sha256(`${identity}|${environment}`).slice(0,24);
+  const identity=String(data.email??data.username??"").trim().toLowerCase();
+  return sha256(`snap-user:${identity}`).slice(0,24);
 }
-export function pdfAccountLease(user:{data?:Record<string,unknown>},environment="apidevportal.aspi-indonesia.or.id"){
-  return `pdf:${aspiAccountLease(user,environment)}`;
+export function pdfAccountLease(user:{data?:Record<string,unknown>},environment?:string){
+  return aspiAccountLease(user,environment);
 }
 @Injectable()
 export class AspiSessionManager{
   private leases=new Set<string>();
   constructor(@Optional() private readonly db?:DatabaseService){}
-  async getAuthenticatedContext(user:RecordRow,environment:string,validate:(page:Page)=>Promise<boolean>,signal?:AbortSignal){
+  async getAuthenticatedContext(user:RecordRow,environment:string,validate:(page:Page)=>Promise<boolean>,signal?:AbortSignal,options?:{leaseHeld?:boolean}){
     signal?.throwIfAborted();
     const lease=aspiAccountLease(user,environment);
+    // Evidence retry already holds this account row. Re-inserting it would fail
+    // against our own lock and report a false "sedang digunakan" error.
+    const leaseHeld=options?.leaseHeld===true;
     if(this.leases.has(lease))throw new AspiAutomationError("ASPI_SESSION_BUSY","Sesi ASPI untuk akun dan environment ini sedang digunakan pengujian lain.");
     this.leases.add(lease);let context:BrowserContext|undefined;
     const owner=randomUUID();
@@ -41,12 +45,12 @@ export class AspiSessionManager{
       try{await context?.close().catch(()=>undefined);}
       finally{
         this.leases.delete(lease);
-        await this.db?.query("DELETE FROM autosnap_automation_leases WHERE key=$1 AND owner=$2",[lease,owner]);
+        if(!leaseHeld)await this.db?.query("DELETE FROM autosnap_automation_leases WHERE key=$1 AND owner=$2",[lease,owner]);
       }
     };
     try{
       const now=new Date(),leaseDuration=process.env.VERCEL?330000:6*60_000;
-      if(this.db){
+      if(this.db&&!leaseHeld){
         // A crashed process must not keep the account locked until expires_at.
         // Heartbeat older than three minutes can be taken over.
         const stale=new Date(now.getTime()-180000).toISOString();
@@ -85,7 +89,9 @@ export class AspiSessionManager{
         }
       }
       signal?.throwIfAborted();
-      const beat=()=>this.db?.query("UPDATE autosnap_automation_leases SET heartbeat_at=$1,expires_at=$2 WHERE key=$3 AND owner=$4",[new Date().toISOString(),new Date(Date.now()+leaseDuration).toISOString(),lease,owner]);
+      const beat=()=>leaseHeld
+        ?this.db?.query("UPDATE autosnap_automation_leases SET heartbeat_at=$1,expires_at=$2 WHERE key=$3",[new Date().toISOString(),new Date(Date.now()+leaseDuration).toISOString(),lease])
+        :this.db?.query("UPDATE autosnap_automation_leases SET heartbeat_at=$1,expires_at=$2 WHERE key=$3 AND owner=$4",[new Date().toISOString(),new Date(Date.now()+leaseDuration).toISOString(),lease,owner]);
       return {context,page,release,beat};
     }catch(error){await release().catch(()=>undefined);throw error;}
   }

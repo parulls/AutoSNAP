@@ -396,6 +396,7 @@ export function validateApiResponse(input: {
   bodyText: string;
   durationMs: number;
   expectedHttpStatus: number | null;
+  scenarioExpectation?: boolean;
   expectedResponseCode: string | null;
   responseSchema: unknown;
   requestSchema?: unknown;
@@ -420,11 +421,15 @@ export function validateApiResponse(input: {
   try { body = input.bodyText ? JSON.parse(input.bodyText) : null; json = true; } catch { json = false; }
   const actualCode = asObject(body) && body.responseCode != null ? String(body.responseCode) : "";
   if (input.expectedResponseCode) {
-    checks.push({ name: "Response code bisnis", status: actualCode === input.expectedResponseCode ? "passed" : "failed", detail: actualCode ? `Expected ${input.expectedResponseCode}; actual ${actualCode}.` : "responseCode tidak ada di body. HTTP status tidak menggantikan kode bisnis." });
-  } else if (actualCode) {
+    const expected = input.expectedResponseCode;
+    const matches = input.scenarioExpectation && /^\d{3}xx\d{2}$/.test(expected)
+      ? /^\d{7}$/.test(actualCode) && actualCode.startsWith(expected.slice(0, 3)) && actualCode.endsWith(expected.slice(-2))
+      : actualCode === expected;
+    checks.push({ name: "Response code bisnis", status: matches ? "passed" : "failed", detail: actualCode ? `Expected ${input.expectedResponseCode}; actual ${actualCode}.` : "responseCode tidak ada di body. HTTP status tidak menggantikan kode bisnis." });
+  } else if (actualCode && !input.scenarioExpectation) {
     const success = actualCode.startsWith("2");
     checks.push({ name: "Response code bisnis", status: success ? "warning" : "failed", detail: success ? `Body berisi responseCode ${actualCode}, tetapi spesifikasi tidak menetapkan kode yang diharapkan.` : `HTTP ${input.httpStatus ?? "—"} tidak berarti transaksi berhasil. responseCode ${actualCode} bukan kode sukses.` });
-  } else checks.push({ name: "Response code bisnis", status: "not_executed", detail: "Body tidak berisi responseCode dan spesifikasi tidak menetapkannya." });
+  } else checks.push({ name: "Response code bisnis", status: "not_executed", detail: "Spesifikasi tidak menetapkan responseCode." });
   if (input.requestSchema !== undefined) {
     if (!input.requestSchema || !asObject(input.requestSchema)) checks.push({ name: "Request schema", status: "not_executed", detail: "Spesifikasi tidak memiliki request schema." });
     else if (input.requestBodyText == null) checks.push({ name: "Request schema", status: "not_executed", detail: "Request tidak mengirim body JSON." });
@@ -476,8 +481,8 @@ export function validationOutcome(checks: WorkspaceCheck[]): CheckStatus {
   return "not_executed";
 }
 
-export function redactExchange(value: unknown) {
-  return redact(value);
+export function redactExchange(value: unknown, sensitiveValues: readonly string[] = []) {
+  return redact(value, sensitiveValues);
 }
 
 export function sensitiveVariable(key: string, marked: boolean) {

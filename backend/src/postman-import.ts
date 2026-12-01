@@ -139,8 +139,8 @@ function variableRows(value: unknown) {
   return value.slice(0, 200).flatMap(item => {
     if (!object(item) || item.disabled === true) return [];
     const key = text(item.key, 80);
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) return [];
-    return [{ key, value: String(item.value ?? "").slice(0, 8000), sensitive: sensitiveKey.test(key) || item.type === "secret" }];
+    if (!key || /[{}\r\n]/.test(key)) return [];
+    return [{ key, value: String(item.value ?? ""), sensitive: sensitiveKey.test(key) || item.type === "secret" }];
   });
 }
 

@@ -19,9 +19,15 @@ test("evidence PDF filenames: Client Simulator full ASPI name; Dev Site per-acti
     uniqueEvidenceZipEntryNames,
     contentDispositionAttachment,
     evidencePathLabel,
+    evidenceZipFilename,
   } = await load("evidence-filename.js");
   const { buildEvidencePlan } = await load("evidence-plan.js");
 
+  assert.equal(evidenceZipFilename("2026-12-01T07:07:22.000Z"), "Bukti 2026-12-01 14.07.22.zip");
+  assert.equal(evidenceZipFilename("2026-12-01T07:07:22.000Z", "Dev Site Client"), "Bukti Dev Site Client 2026-12-01 14.07.22.zip");
+  assert.equal(evidenceZipFilename("2026-12-01T07:07:22.000Z", "API Workspace"), "Bukti API Workspace 2026-12-01 14.07.22.zip");
+  assert.equal(evidenceZipFilename("bukan-tanggal"), "Bukti.zip");
+  assert.equal(evidenceZipFilename("bukan-tanggal", "API Workspace"), "Bukti API Workspace.zip");
   assert.equal(evidencePdfFilename("Create VA"), "Create VA.pdf");
   assert.equal(evidencePdfFilename("API Bank Statement"), "API Bank Statement.pdf");
   assert.equal(sanitizeEvidenceFilenameBase("  a/b\\c:d*e?.pdf  "), "a b c d e .pdf");
@@ -100,4 +106,7 @@ test("evidence PDF filenames: Client Simulator full ASPI name; Dev Site per-acti
   const disposition = contentDispositionAttachment("Signature Authentication.pdf");
   assert.match(disposition, /filename="Signature Authentication\.pdf"/);
   assert.match(disposition, /filename\*=UTF-8''Signature%20Authentication\.pdf/);
+  const zipName = evidenceZipFilename("2026-12-01T07:07:22.000Z", "API Workspace");
+  const zipDisposition = contentDispositionAttachment(zipName);
+  assert.match(zipDisposition, /filename="Bukti API Workspace 2026-12-01 14\.07\.22\.zip"/);
 });

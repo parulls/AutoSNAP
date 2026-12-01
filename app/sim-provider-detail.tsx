@@ -7,6 +7,7 @@ import DataTable from "./data-table";
 import PaginationBar, { PageSizeSelect } from "./pagination-bar";
 import AppModal from "./app-modal";
 import UiIcon from "./ui-icon";
+import ModalBackButton from "./modal-back";
 
 const value = (item: Item | undefined, key: string) => String(item?.data[key] ?? "");
 
@@ -154,6 +155,7 @@ export default function SimProviderDetail({
         <div className="modal-backdrop confirm" onClick={(event) => { if (event.target === event.currentTarget) setConfirmClose(false); }}>
           <div className="card edit-modal modal-md" role="dialog" aria-modal="true" aria-labelledby="close-dirty-title" onClick={(event) => event.stopPropagation()}>
             <div className="modal-header">
+              <ModalBackButton onClick={() => setConfirmClose(false)} />
               <div><h2 id="close-dirty-title">Tutup tanpa menyimpan?</h2><p>Form API Service masih berisi perubahan yang belum disimpan.</p></div>
               <button type="button" className="close-button" aria-label="Tutup" onClick={() => setConfirmClose(false)}><UiIcon name="close" size={18} /></button>
             </div>

@@ -480,7 +480,7 @@ export class PortalEngine{
     try{return await readActivities(activityPage,deadline);}finally{await activityPage.close();}
   }
   /** Called by the controller only after all API calls are validated and History is saved. */
-  async collectEvidence(input:{activityNames?:Record<string,string[]>;operations?:import("./evidence-plan").EvidenceOperation[];knownActivities?:Record<string,import("./aspi-evidence").AspiActivity>;onEvidence?:(result:PdfEvidence)=>Promise<void>;user:RecordRow;before:string[]|undefined;paths:string[];deadline:number;session?:AspiEvidenceSession;signal?:AbortSignal;onProgress?:ProgressReporter;pdfCapture?:PdfCaptureProfile}):Promise<PdfEvidence[]>{
+  async collectEvidence(input:{activityNames?:Record<string,string[]>;operations?:import("./evidence-plan").EvidenceOperation[];knownActivities?:Record<string,import("./aspi-evidence").AspiActivity>;onEvidence?:(result:PdfEvidence)=>Promise<void>;user:RecordRow;before:string[]|undefined;paths:string[];deadline:number;session?:AspiEvidenceSession;signal?:AbortSignal;onProgress?:ProgressReporter;pdfCapture?:PdfCaptureProfile;leaseHeld?:boolean}):Promise<PdfEvidence[]>{
     const deadline=Math.min(input.deadline,Date.now()+pdfSettings().budgetMs);
     const report=async(status:"running"|"completed"|"failed",detail:string)=>{
       await input.onProgress?.("pdf_download",status,detail).catch(()=>undefined);
@@ -539,7 +539,8 @@ export class PortalEngine{
             throw error;
           }
         },
-        controller.signal
+        controller.signal,
+        {leaseHeld:input.leaseHeld===true}
       );
       if(!input.session)release=session.release;
       await Promise.resolve(session.beat?.()).catch(()=>undefined);

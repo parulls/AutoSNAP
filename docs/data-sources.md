@@ -16,7 +16,11 @@
 | `app/scenario-catalog.json` | Scenario IDs (informational SNAP templates). |
 | `app/snap-spec-catalog.json` | Spec enrichment for documentation import / seed. |
 
-## Status vocabulary (`autosnap_runs.status`)
+## API Workspace
+
+The service configuration and scenarios live in `autosnap_api_services.config`. Grants are stored in `autosnap_api_service_grants`. A managed request writes its redacted exchange and shared run in one transaction. Scenario runs retain the expected values and description used at execution. A matching negative response can pass. See [Service API Workspace](api-service-workspace.md).
+
+## Dev Site and Client Simulator status vocabulary (`autosnap_runs.status`)
 
 Positive testing: if Expected SNAP `responseCode` is set, validate SNAP then HTTP (`SNAP_AND_HTTP`). If Expected SNAP is empty, use HTTP only (`HTTP_ONLY`). Negative testing always uses Expected HTTP only. `PASSED` still requires all required official ASPI PDFs.
 

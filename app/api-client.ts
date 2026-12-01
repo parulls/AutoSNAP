@@ -17,8 +17,8 @@ export async function api(action:string,payload:Record<string,unknown>={}){
   if(!response.ok)throw new ApiError(String(result.error??`HTTP ${response.status}`),response.status,String(result.code??(response.status===504?"UPSTREAM_TIMEOUT":response.status===400||response.status===422?"VALIDATION_ERROR":"HTTP_ERROR")));
   return result;
 }
-export async function fetchState(){
-  const response=await fetch("/api/autosnap",{cache:"no-store"}),result=await readResponse(response);
+export async function fetchState(signal?:AbortSignal){
+  const response=await fetch("/api/autosnap",{cache:"no-store",signal}),result=await readResponse(response);
   if(!response.ok)throw new ApiError(String(result.error??`HTTP ${response.status}`),response.status,String(result.code??"HTTP_ERROR"));
   return result as unknown as State;
 }

@@ -1,8 +1,9 @@
 "use client";
 
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Api, HistoryFilters, Item, Run, State } from "./model";
+import OptionalFields from "./optional-fields";
 import DynamicRequestFields from "./dynamic-request-fields";
 import EvaluationNotice from "./evaluation-notice";
 import UiIcon from "./ui-icon";
@@ -14,16 +15,18 @@ import TestingProgress, {type TestProgress} from "./testing-progress";
 import {ApiError} from "./api-client";
 import {can} from "./privileges";
 import {linkDevSite,sentHeaderField,fieldOf} from "./dev-site-link";
-import { evidencePdfFilenameForRun } from "./evidence-filename";
+import { evidencePdfFilenameForRun, evidenceZipFilename } from "./evidence-filename";
+import ModalBackButton from "./modal-back";
 import IconButton from "./icon-button";
 import { EvidenceChoice, HistoryPager, HistoryToolbar, ResultSummary, object, pdfCountsOf, reprocessOf } from "./testing-shared";
+import { useFocusedRun, useHistoryFocus, type WorkspaceFocus } from "./workspace-focus";
 
 const value=(row:Item|undefined,key:string)=>String(row?.data[key]??"");
-type Props={state:State;api:Api;reload:()=>Promise<void>;setError:(s:string)=>void;setNotice:(s:string)=>void;variant?:"dev_site"|"simulator"};
+type Props={state:State;api:Api;reload:()=>Promise<void>;setError:(s:string)=>void;setNotice:(s:string)=>void;variant?:"dev_site"|"simulator";focus?:WorkspaceFocus|null};
 type TestingError={stage:string;summary:string;technical:string;outcome:string;httpStatus:string;suggestion:string};
 const progressStages=[{key:"preparing",label:"Menyiapkan pengujian"},{key:"signature_auth",label:"Memeriksa tanda tangan autentikasi"},{key:"access_token",label:"Mengambil akses token"},{key:"signature_service",label:"Menyiapkan tanda tangan layanan"},{key:"customer_token",label:"Mengambil token nasabah"},{key:"registration",label:"Mendaftarkan permintaan"},{key:"api_request",label:"Mengirim permintaan ke layanan"},{key:"evaluation",label:"Memeriksa hasil respons"},{key:"evidence",label:"Menyiapkan bukti PDF ASPI"},{key:"pdf_reprocessing",label:"Mengambil ulang bukti PDF"},{key:"finished",label:"Pengujian selesai"}];
 
-export default function TestingPanel({state,api,reload,setError,setNotice,variant="dev_site"}:Props){
+export default function TestingPanel({state,api,reload,setError,setNotice,variant="dev_site",focus=null}:Props){
   const records=state.records,activeServices=records.filter(item=>{
     if(item.kind!=="service")return false;
     if(object(item.data.config)&&item.data.config.reviewed===true)return true;
@@ -55,14 +58,19 @@ export default function TestingPanel({state,api,reload,setError,setNotice,varian
   const [historyRange,setHistoryRange]=useState(()=>rangeForPeriod("today"));
   const [historyFilters,setHistoryFilters]=useState<HistoryFilters>({scope:canViewAll?"all":"mine"});
   const [resultId,setResultId]=useState<string|null>(null),[refreshing,setRefreshing]=useState(false);
-  const [running,setRunning]=useState(false),[progress,setProgress]=useState<TestProgress|null>(null),[testingError,setTestingError]=useState<TestingError|null>(null),[selectedRun,setSelectedRun]=useState<Run|null>(null),[evidenceRun,setEvidenceRun]=useState<Run|null>(null),[downloadingId,setDownloadingId]=useState(""),[historyQuery,setHistoryQuery]=useState(""),[offset,setOffset]=useState(0),[pageSize,setPageSize]=useState(20);
+  const [running,setRunning]=useState(false),[progress,setProgress]=useState<TestProgress|null>(null),[progressKind,setProgressKind]=useState<"test"|"evidence">("test"),[testingError,setTestingError]=useState<TestingError|null>(null),[selectedRun,setSelectedRun]=useState<Run|null>(null),[evidenceRun,setEvidenceRun]=useState<Run|null>(null),[downloadingId,setDownloadingId]=useState(""),[historyQuery,setHistoryQuery]=useState(""),[offset,setOffset]=useState(0),[pageSize,setPageSize]=useState(20);
   const [reprocessingId,setReprocessingId]=useState("");
+  const [preview,setPreview]=useState<{runId:string;evidence:EvidenceChoice;confirmCrossUser?:boolean}|null>(null);
   useEffect(()=>{
     if(!selectedRun&&!testingError)return;
-    function onKey(event:KeyboardEvent){if(event.key==="Escape"&&!running&&!reprocessingId){setSelectedRun(null);setTestingError(null);setEvidenceRun(null);}}
+    function onKey(event:KeyboardEvent){
+      if(event.key!=="Escape"||running||reprocessingId)return;
+      if(preview){setPreview(null);return;}
+      setSelectedRun(null);setTestingError(null);setEvidenceRun(null);
+    }
     window.addEventListener("keydown",onKey);
     return ()=>window.removeEventListener("keydown",onKey);
-  },[selectedRun,testingError,running,reprocessingId]);
+  },[selectedRun,testingError,preview,running,reprocessingId]);
   const [busyUserIds,setBusyUserIds]=useState<string[]>([]);
   const refreshAspiBusy=useRef<(()=>Promise<void>)|null>(null);
   const busyPollEpoch=useRef(0);
@@ -86,11 +94,13 @@ export default function TestingPanel({state,api,reload,setError,setNotice,varian
     const timer=window.setInterval(()=>void load(),2000);
     return ()=>{stop=true;window.clearInterval(timer);};
   },[variant,api,running,reprocessingId,userId]);
-  const [preview,setPreview]=useState<{runId:string;evidence:EvidenceChoice;confirmCrossUser?:boolean}|null>(null);
   const activeProgressId=useRef(""),reprocessLock=useRef(false);
   const lastStage=useRef("preparing"),canDownloadEvidence=can(state.user,"dev_site");
   const nameOf=(run:Run,key:"environment"|"service")=>{const context=object(run.request)&&object(run.request.context)?run.request.context:{};return String(context[key]??records.find(row=>row.id===run[`${key}_id` as keyof Run])?.name??"—");};
   const historyData=useHistory(api,historyRange,variant==="simulator"?"simulator":"dev_site",historyQuery,offset,pageSize,state.runs,historyFilters),history=historyData.runs;
+  const applyFocus=useCallback((next:WorkspaceFocus)=>{setHistoryRange(next.range);setHistoryFilters(current=>({...current,...next.filters}));setOffset(0);},[]);
+  const opened=useHistoryFocus(variant==="dev_site"?focus:null,"Dev Site Client",applyFocus);
+  useFocusedRun(opened.pendingRunId,opened.stamp,history,historyData.loading,api,setSelectedRun);
   const confirmCrossUser=(run:Run,action:string)=>{
     if(!run.operator_id||run.operator_id===state.user?.id)return true;
     if(!canViewAll){setError("Anda tidak berwenang mengubah History pengguna lain.");return false;}
@@ -142,7 +152,7 @@ export default function TestingPanel({state,api,reload,setError,setNotice,varian
   };
 
   async function run(event:FormEvent){
-    event.preventDefault();if(!ready||formLocked)return;setRunning(true);setResultId(null);setError("");setNotice("");setTestingError(null);lastStage.current="preparing";
+    event.preventDefault();if(!ready||formLocked)return;setRunning(true);setProgressKind("test");setResultId(null);setError("");setNotice("");setTestingError(null);lastStage.current="preparing";
     const progressId=crypto.randomUUID();activeProgressId.current=progressId;setProgress({status:"queued",stage:"preparing",steps:[]});
     let polling=true,pollBusy=false,unlocked=false;
     const timer=setInterval(async()=>{if(!polling||pollBusy)return;pollBusy=true;try{const next=await api("getProgress",{id:progressId}) as unknown as TestProgress;if(polling){lastStage.current=next.stage;setProgress(next);}}catch{}finally{pollBusy=false;}},700);
@@ -198,41 +208,52 @@ export default function TestingPanel({state,api,reload,setError,setNotice,varian
   async function downloadEvidenceZip(run:Run){
     if(!confirmCrossUser(run,"Unduh ZIP bukti"))return;
     setDownloadingId(`${run.id}:zip`);setTestingError(null);
-    try{await saveDownload(await fetch("/api/autosnap",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"downloadAspiActivitiesZip",id:run.id,confirmCrossUser:run.operator_id!==state.user?.id}),signal:AbortSignal.timeout(60000)}),`evidence-${run.id}.zip`);}
+    try{await saveDownload(await fetch("/api/autosnap",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"downloadAspiActivitiesZip",id:run.id,confirmCrossUser:run.operator_id!==state.user?.id}),signal:AbortSignal.timeout(60000)}),evidenceZipFilename(run.created_at,"Dev Site Client"));}
     catch(error){showDownloadError("ZIP gagal diunduh.",error);}
     finally{setDownloadingId("");}
   }
   async function retryEvidence(run:Run){
-    if(reprocessLock.current)return;
+    if(reprocessLock.current||ownProcessActive)return;
     if(accountBusy){setNotice("Sesi ASPI ini sedang dipakai untuk pengambilan bukti. Proses yang sedang berjalan ditampilkan; API tidak dijalankan ulang.");return;}
-    reprocessLock.current=true;setReprocessingId(run.id);setTestingError(null);
+    if(!confirmCrossUser(run,"Proses ulang bukti"))return;
+    reprocessLock.current=true;
+    const progressId=crypto.randomUUID();
+    activeProgressId.current=progressId;
+    lastStage.current="pdf_reprocessing";
+    setProgressKind("evidence");
+    setSelectedRun(null);setEvidenceRun(null);setTestingError(null);setNotice("");setError("");
+    setReprocessingId(run.id);
+    setProgress({status:"queued",stage:"pdf_reprocessing",steps:[]});
+    let polling=true,pollBusy=false;
+    const timer=setInterval(async()=>{
+      if(!polling||pollBusy)return;
+      pollBusy=true;
+      try{const next=await api("getProgress",{id:progressId}) as unknown as TestProgress;if(polling){lastStage.current=next.stage;setProgress(next);}}catch{/* the row appears after the server accepts the retry */}
+      finally{pollBusy=false;}
+    },700);
+    const rememberFailure=(message:string)=>{
+      setProgress(current=>({status:"failed",stage:"finished",steps:[...(current?.steps??[]),{stage:"pdf_reprocessing",status:"failed",detail:message,at:new Date().toISOString()}]}));
+    };
     try{
-      if(!confirmCrossUser(run,"Proses ulang bukti")){reprocessLock.current=false;setReprocessingId("");return;}
-      const result=await api("retryAspiEvidence",{id:run.id,confirmCrossUser:run.operator_id!==state.user?.id,pdfScreen:{width:Math.round(window.innerWidth),height:Math.round(window.innerHeight),deviceScaleFactor:window.devicePixelRatio||1}});
+      const result=await api("retryAspiEvidence",{id:run.id,progressId,confirmCrossUser:run.operator_id!==state.user?.id,pdfScreen:{width:Math.round(window.innerWidth),height:Math.round(window.innerHeight),deviceScaleFactor:window.devicePixelRatio||1}});
+      try{const current=await api("getProgress",{id:progressId}) as unknown as TestProgress;lastStage.current=current.stage;setProgress(current);}catch{/* keep the last poll */}
       applyBusyFromResult(result);
-      setReprocessingId("");
       const stored=Number(result.stored??0),required=Number(result.required??0);
-      if(result.processing===true)setNotice("Proses bukti sedang berjalan. PDF yang sudah tersimpan tetap aman. Request API tidak dijalankan ulang.");
+      if(result.status==="CANCELLED")setNotice("Pengambilan bukti dibatalkan. Request API tidak dijalankan ulang.");
+      else if(result.processing===true)setNotice("Proses bukti sedang berjalan. PDF yang sudah tersimpan tetap aman. Request API tidak dijalankan ulang.");
       else if(result.status==="PASSED")setNotice(`Bukti lengkap. Status PASSED. ${stored}/${required} PDF.`);
       else if(result.status==="FAILED")setNotice(`PDF ${stored}/${required} tersimpan. Status tetap FAILED karena validasi HTTP sebelumnya gagal.`);
       else {const reasons=Array.isArray(result.missing)?result.missing.flatMap(item=>object(item)&&item.error?[String(item.error)]:[]).slice(0,2):[];setNotice(`Bukti: ${String(result.status)}. ${stored}/${required} PDF.${reasons.length?` ${reasons.join(" ")}`:""}`);}
       await reload();historyData.refresh();
-      setSelectedRun(current=>{
-        if(!current||current.id!==run.id||result.processing===true)return current;
-        const request=object(current.request)?{...current.request}:{};
-        const prior=Array.isArray(request.reprocessAudit)?request.reprocessAudit:[];
-        if(Array.isArray(result.reprocessAudit))request.reprocessAudit=[...prior,...result.reprocessAudit];
-        if(result.pdfCounts)request.pdfCounts=result.pdfCounts;
-        if(Array.isArray(result.missing))request.evidenceErrors=result.missing;
-        if(result.reprocess)request.reprocess=result.reprocess;
-        return {...current,status:String(result.status??current.status),notes:String(result.notes??current.notes),request};
-      });
     }catch(error){
       const message=(error as Error).message;
-      if(/sedang diproses/i.test(message)){setNotice("Proses bukti sedang berjalan. Tidak ada proses duplikat dan API tidak dijalankan ulang.");await reload();historyData.refresh();return;}
-      const outcome=error instanceof ApiError?error.code:"REQUEST_ERROR";
-      setTestingError({stage:"pdf_reprocessing",summary:"Proses ulang bukti gagal.",technical:message,outcome,httpStatus:"Tidak ada",suggestion:"PDF yang sudah tersimpan tetap aman. Coba lagi setelah proses yang sedang berjalan selesai."});
+      let logged=false;
+      try{const current=await api("getProgress",{id:progressId}) as unknown as TestProgress;lastStage.current=current.stage;setProgress(current);logged=current.steps.length>0;}catch{logged=false;}
+      if(!logged)rememberFailure(message);
+      if(/sedang diproses/i.test(message)){setNotice("Proses bukti sedang berjalan. Tidak ada proses duplikat dan API tidak dijalankan ulang.");await reload();historyData.refresh();}
+      else setError(message);
     }finally{
+      polling=false;clearInterval(timer);
       reprocessLock.current=false;
       await refreshAspiBusy.current?.().catch(()=>undefined);
       setReprocessingId("");
@@ -280,17 +301,9 @@ export default function TestingPanel({state,api,reload,setError,setNotice,varian
     ["X-LATITUDE",optional("latitude")],
     ["X-LONGITUDE",optional("longitude")],
   ] : [];
-  if(site&&value(site,"useCase")==="B2B2C")headers.splice(2,0,["Authorization-Customer",value(user,"customerToken")?"Dari User SNAP":"Belum ada customer token di User SNAP"]);
 
-  return <div className="testing-page">
-    <div className="testing-toolbar"><IconButton action="refresh" disabled={ownProcessActive||refreshing} onClick={()=>refreshPage().catch(error=>setError((error as Error).message))} title={refreshing?"Memuat...":"Refresh"} aria-label={refreshing?"Memuat":"Refresh"}/></div>
-    <form className="card test-form" onSubmit={run}><div className="section-header"><div><h2>Form Testing</h2></div></div>{variant==="dev_site"&&formLocked&&<p className="helper" role="status"><span className="button-spinner" aria-hidden="true"/> {ownProcessActive?"Pengujian/bukti sedang berlangsung. Form dikunci sampai proses milik Anda selesai.":"Akun ASPI ini sedang dipakai proses lain. Form dikunci sampai sesi tersebut dilepas."}</p>}<div className="form-grid">
-      <Select label="User SNAP" value={userId} options={users} onChange={id=>{setUserId(id);setSiteId("");}} disabled={formLocked}/><Select label="Dev Site Client" value={siteId} options={sites} onChange={id=>{setSiteId(id);setDraft(null);}} disabled={formLocked||!user}/><Select label="Dev Site Endpoint" value={endpointId} options={endpoints} onChange={pickEndpoint} disabled={formLocked}/>
-      {service&&<p className="helper wide">API Service: <strong>{service.name}</strong>{value(endpoint,"method")||value(endpoint,"path")?` · ${[value(endpoint,"method")||"POST",value(endpoint,"path")].filter(Boolean).join(" ")}`:""}</p>}
-      <label className="form-field"><span>Content-Type</span><input disabled={formLocked} readOnly value={site?"application/json":""}/></label><label className="form-field"><span>CHANNEL-ID</span><input disabled={formLocked} readOnly value={site&&client?stored("channelId")||"95221":""} placeholder="Dari Dev Site Client"/><small className="helper">Diatur melalui Master Data.</small></label><label className="form-field wide"><span>Jenis pengujian</span><select aria-label="Jenis pengujian" disabled={formLocked} value={testType} onChange={event=>setTestType(event.target.value as "positive"|"invalid_access_token")}><option value="positive">Positif</option>{negativeConfigured&&<option value="invalid_access_token">Negatif - token tidak valid</option>}</select></label>
-      {service&&sendsBody&&(
-        <label className="form-field wide">
-          <span>Request Body</span>
+  const bodyEditor = <label className="form-field wide">
+          <span>Request Body{config?.requestBodyMode !== "optional" ? " *" : ""}</span>
           <textarea
             aria-label="Request Body"
             required={config?.requestBodyMode!=="optional"}
@@ -302,13 +315,22 @@ export default function TestingPanel({state,api,reload,setError,setNotice,varian
             onChange={event=>setDraft({context:bodyContext,text:event.target.value})}
           />
           {bodyHint&&<small className="helper">{bodyHint}</small>}
-        </label>
-      )}
-    </div>{config&&<div className="form-grid"><p className="helper wide">Autentikasi: {String(config.authFlow)} · Expected HTTP {String(config.expectedHttpStatus??"belum diisi")} · SNAP {String(config.expectedCode??"belum diisi")}</p>{Array.isArray(config.parameters)&&config.parameters.filter(object).filter(p=>!["content-type","authorization","authorization-customer","x-timestamp","x-signature","x-partner-id","x-external-id","channel-id","x-device-id"].includes(String(p.name).toLowerCase())).map(p=><label key={String(p.name)} className="form-field"><span>{String(p.name)} ({String(p.in)}){p.required?" *":""}</span><input disabled={formLocked} value={parameters[String(p.name)]??""} onChange={e=>setParameters(old=>({...old,[String(p.name)]:e.target.value}))}/><small className="helper">{String(p.description??"")}</small></label>)}{sendsBody&&object(config.requestSchema)&&<DynamicRequestFields schema={config.requestSchema} body={body} onChange={text=>setDraft({context:bodyContext,text})} disabled={formLocked}/>}</div>}{site&&<div className="connection-summary"><span className="mode-badge blue">{"ASPI Sandbox"}</span></div>}{site&&<details className="header-details"><summary>Header otomatis</summary><dl>{headers.filter(([key])=>config?.authFlow!=="none"||["Content-Type","CHANNEL-ID","X-DEVICE-ID","ORIGIN","X-IP-ADDRESS","X-LATITUDE","X-LONGITUDE"].includes(key)).map(([key,entry])=><div key={key}><dt>{key}</dt><dd>{entry}</dd></div>)}</dl></details>}{missing.length>0&&<div className="validation-box"><strong>Konfigurasi belum lengkap</strong><p>{missing.join(", ")}.</p></div>}{(!users.length||!endpoints.length)&&<p className="helper">Lengkapi User SNAP, Dev Site Client, dan Dev Site Endpoint di Master Data.</p>}<div className="form-actions"><button type="button" className="secondary-button" disabled={formLocked||!service} onClick={()=>setDraft(null)}>Reset Body</button><button className="primary-button" disabled={formLocked||!ready}>{formLocked?<span className="button-spinner" role="status" aria-label={ownProcessActive?(variant==="dev_site"?"Pengujian sedang berlangsung":"Testing sedang berjalan"):"Akun ASPI sedang dipakai proses lain"}/>:"Jalankan Testing"}</button></div></form>
-    <ResultSummary latest={latest} notice={<EvaluationNotice run={latest}/>} actions={latest?<div className="inline-actions"><IconButton action="detail" label="Detail Testing" onClick={()=>setSelectedRun(latest)}/>{canDownloadEvidence&&pdfsOf(latest).length>0&&<IconButton action="download" onClick={()=>setEvidenceRun(latest)}/>}{canDownloadEvidence&&pdfsOf(latest).some(item=>item.pdfReady)&&<IconButton action="preview" onClick={()=>{const evidence=pdfsOf(latest).find(item=>item.pdfReady);if(!evidence)return;if(!confirmCrossUser(latest,"Preview PDF"))return;setPreview({runId:latest.id,evidence,confirmCrossUser:latest.operator_id!==state.user?.id});}}/>}{reprocessOf(latest).retryEvidence&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void retryEvidence(latest)}>Proses Ulang Bukti</button>}{reprocessOf(latest).resumeTesting&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void resumeRun(latest)}>Lanjutkan Testing</button>}</div>:undefined}/>
-    <section className="card history-card"><div className="section-header"><div><h2>History Testing</h2><p>{historyData.total} hasil pada periode terpilih{canViewAll&&historyFilters.scope!=="mine"?" · seluruh pengguna":""}.</p></div><HistoryToolbar query={historyQuery} onQuery={value=>{setHistoryQuery(value);setOffset(0);}} loading={historyData.loading} placeholder="Cari Dev Site, service, status, atau pengguna..."/></div><HistoryFilter value={historyRange} onChange={range=>{setHistoryRange(range);setOffset(0);}} filters={historyFilters} onFiltersChange={next=>{setHistoryFilters(next);setOffset(0);}} isAdmin={canViewAll} pageSize={pageSize} pageSizeBusy={historyData.loading} onPageSizeChange={size=>{setPageSize(size);setOffset(0);}}/>{historyData.error&&<p className="field-error" role="alert">{historyData.error}</p>}<div className="table-wrap" aria-busy={historyData.loading}><table><thead><tr><th>WAKTU</th>{canViewAll&&<th>PELAKSANA</th>}<th>SERVICE / DEV SITE</th><th>STATUS</th><th>HTTP / PDF</th><th>DURASI</th><th>AKSI</th></tr></thead><tbody>{history.map(run=>{const pdf=pdfCountsOf(run),reprocess=reprocessOf(run),actor=operatorLabel(run);return <tr key={run.id}><td>{new Date(run.created_at).toLocaleString("id-ID",{timeZone:"Asia/Jakarta"})}</td>{canViewAll&&<td><span>{actor.text}</span></td>}<td>{nameOf(run,"service")}<span className="cell-caption">{nameOf(run,"environment")} · {run.mode==="portal"?"ASPI Sandbox":run.mode==="live"?"Live Bank Sumut":"Mock Lokal"}</span></td><td><span className={`status-badge ${run.status.toLowerCase()}`}>{run.status}</span></td><td>{run.http_status??"—"} / {pdf.required?`${pdf.ready}/${pdf.required}`:"—"}</td><td>{run.duration_ms??0} ms</td><td><div className="inline-actions"><IconButton action="detail" onClick={()=>setSelectedRun(run)}/>{canDownloadEvidence&&<IconButton action="download" disabled={!pdfsOf(run).length||!!downloadingId} onClick={()=>setEvidenceRun(run)}/>}{canDownloadEvidence&&pdfsOf(run).some(item=>item.pdfReady)&&<IconButton action="preview" disabled={!!downloadingId} onClick={()=>{const evidence=pdfsOf(run).find(item=>item.pdfReady);if(!evidence)return;if(!confirmCrossUser(run,"Preview PDF"))return;setPreview({runId:run.id,evidence,confirmCrossUser:run.operator_id!==state.user?.id});}}/>}{reprocess.retryEvidence&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void retryEvidence(run)}>Proses Ulang Bukti</button>}{reprocess.resumeTesting&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void resumeRun(run)}>Lanjutkan</button>}</div></td></tr>;})}</tbody></table>{!history.length&&<p className="empty-note">{historyData.loading?"Memuat history…":"Belum ada history yang cocok."}</p>}</div><HistoryPager offset={offset} pageSize={pageSize} total={historyData.total} loading={historyData.loading} onOffset={setOffset}/></section>
+        </label>;
+  const requestParameters = Array.isArray(config?.parameters) ? config.parameters.filter(object).filter(p=>!["content-type","authorization","authorization-customer","x-timestamp","x-signature","x-partner-id","x-external-id","channel-id","x-device-id"].includes(String(p.name).toLowerCase())) : [];
+  const parameterFields = (required: boolean) => requestParameters.filter(p => !!p.required === required).map(p => <label key={String(p.name)} className="form-field"><span>{String(p.name)} ({String(p.in)}){p.required?" *":""}</span><input required={!!p.required} disabled={formLocked} value={parameters[String(p.name)]??""} onChange={e=>setParameters(old=>({...old,[String(p.name)]:e.target.value}))}/><small className="helper">{String(p.description??"")}</small></label>);
+
+  return <div className="testing-page">
+    <div className="testing-toolbar"><IconButton action="refresh" disabled={ownProcessActive||refreshing} onClick={()=>refreshPage().catch(error=>setError((error as Error).message))} title={refreshing?"Memuat...":"Refresh"} aria-label={refreshing?"Memuat":"Refresh"}/></div>
+    <form className="card test-form" onSubmit={run}><div className="section-header"><div><h2>Form Testing</h2></div></div>{variant==="dev_site"&&formLocked&&<p className="helper" role="status"><span className="button-spinner" aria-hidden="true"/> {ownProcessActive?"Pengujian/bukti sedang berlangsung. Form dikunci sampai proses milik Anda selesai.":"Akun ASPI ini sedang dipakai proses lain. Form dikunci sampai sesi tersebut dilepas."}</p>}<div className="form-grid">
+      <Select label="User SNAP" value={userId} options={users} onChange={id=>{setUserId(id);setSiteId("");}} disabled={formLocked}/><Select label="Dev Site Client" value={siteId} options={sites} onChange={id=>{setSiteId(id);setDraft(null);}} disabled={formLocked||!user}/><Select label="Dev Site Endpoint" value={endpointId} options={endpoints} onChange={pickEndpoint} disabled={formLocked}/>
+      <label className="form-field"><span>Content-Type</span><input disabled={formLocked} readOnly value={site?"application/json":""}/></label><label className="form-field"><span>CHANNEL-ID</span><input disabled={formLocked} readOnly value={site&&client?stored("channelId")||"95221":""} placeholder="Dari Dev Site Client"/><small className="helper">Diatur melalui Master Data.</small></label><label className="form-field wide"><span>Jenis pengujian *</span><select required aria-label="Jenis pengujian" disabled={formLocked} value={testType} onChange={event=>setTestType(event.target.value as "positive"|"invalid_access_token")}><option value="positive">Positif</option>{negativeConfigured&&<option value="invalid_access_token">Negatif - Access Token tidak valid</option>}</select></label>
+      {service && sendsBody && (config?.requestBodyMode === "optional"
+        ? <OptionalFields title="Request body opsional">{bodyEditor}</OptionalFields> : bodyEditor)}
+    </div>{config&&<div className="form-grid"><p className="helper wide">Autentikasi: {String(config.authFlow)} · Expected HTTP {String(config.expectedHttpStatus??"belum diisi")} · SNAP {String(config.expectedCode??"belum diisi")}</p>{parameterFields(true)}{requestParameters.some(p => !p.required) && <OptionalFields title="Parameter opsional">{parameterFields(false)}</OptionalFields>}{sendsBody&&object(config.requestSchema)&&<DynamicRequestFields schema={config.requestSchema} body={body} onChange={text=>setDraft({context:bodyContext,text})} disabled={formLocked}/>}</div>}{site&&<div className="connection-summary"></div>}{site&&<details className="header-details"><summary>Header otomatis</summary><dl>{headers.filter(([key])=>config?.authFlow!=="none"||["Content-Type","CHANNEL-ID","X-DEVICE-ID","ORIGIN","X-IP-ADDRESS","X-LATITUDE","X-LONGITUDE"].includes(key)).map(([key,entry])=><div key={key}><dt>{key}</dt><dd>{entry}</dd></div>)}</dl></details>}{missing.length>0&&<div className="validation-box"><strong>Konfigurasi belum lengkap</strong><p>{missing.join(", ")}.</p></div>}{(!users.length||!endpoints.length)&&<p className="helper">Lengkapi User SNAP, Dev Site Client, dan Dev Site Endpoint di Master Data.</p>}<div className="form-actions"><button type="button" className="secondary-button" disabled={formLocked||!service} onClick={()=>setDraft(null)}>Reset Body</button><button className="primary-button" disabled={formLocked||!ready}>{formLocked?<span className="button-spinner" role="status" aria-label={ownProcessActive?(variant==="dev_site"?"Pengujian sedang berlangsung":"Testing sedang berjalan"):"Akun ASPI sedang dipakai proses lain"}/>:"Jalankan Testing"}</button></div></form>
+    <ResultSummary latest={latest} notice={<EvaluationNotice run={latest}/>} actions={latest?<div className="inline-actions"><IconButton action="detail" label="Detail Testing" onClick={()=>setSelectedRun(latest)}/>{canDownloadEvidence&&pdfsOf(latest).length>0&&<IconButton action="download" onClick={()=>setEvidenceRun(latest)}/>}{reprocessOf(latest).retryEvidence&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void retryEvidence(latest)}>Proses Ulang Bukti</button>}{reprocessOf(latest).resumeTesting&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void resumeRun(latest)}>Lanjutkan Testing</button>}</div>:undefined}/>
+    <section className="card history-card"><div className="section-header"><div><h2>History Testing</h2><p>{historyData.total} hasil pada periode terpilih{canViewAll&&historyFilters.scope!=="mine"?" · seluruh pengguna":""}.</p></div><HistoryToolbar query={historyQuery} onQuery={value=>{setHistoryQuery(value);setOffset(0);}} loading={historyData.loading} placeholder="Cari Dev Site, service, status, atau pengguna..."/></div><HistoryFilter value={historyRange} onChange={range=>{setHistoryRange(range);setOffset(0);}} filters={historyFilters} onFiltersChange={next=>{setHistoryFilters(next);setOffset(0);}} isAdmin={canViewAll} pageSize={pageSize} pageSizeBusy={historyData.loading} onPageSizeChange={size=>{setPageSize(size);setOffset(0);}}/>{historyData.error&&<p className="field-error" role="alert">{historyData.error}</p>}<div className="table-wrap" aria-busy={historyData.loading}><table><thead><tr><th>WAKTU</th>{canViewAll&&<th>PELAKSANA</th>}<th>SERVICE / DEV SITE</th><th>STATUS</th><th>HTTP / PDF</th><th>DURASI</th><th>AKSI</th></tr></thead><tbody>{history.map(run=>{const pdf=pdfCountsOf(run),reprocess=reprocessOf(run),actor=operatorLabel(run);return <tr key={run.id}><td>{new Date(run.created_at).toLocaleString("id-ID",{timeZone:"Asia/Jakarta"})}</td>{canViewAll&&<td><span>{actor.text}</span></td>}<td>{nameOf(run,"service")}<span className="cell-caption">{nameOf(run,"environment")} · {run.mode==="portal"?"ASPI Sandbox":run.mode==="live"?"Live Bank Sumut":"Mock Lokal"}</span></td><td><span className={`status-badge ${run.status.toLowerCase()}`}>{run.status}</span></td><td>{run.http_status??"—"} / {pdf.required?`${pdf.ready}/${pdf.required}`:"—"}</td><td>{run.duration_ms??0} ms</td><td><div className="inline-actions"><IconButton action="detail" onClick={()=>setSelectedRun(run)}/>{canDownloadEvidence&&<IconButton action="download" disabled={!pdfsOf(run).length||!!downloadingId} onClick={()=>setEvidenceRun(run)}/>}{reprocess.retryEvidence&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void retryEvidence(run)}>Proses Ulang Bukti</button>}{reprocess.resumeTesting&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void resumeRun(run)}>Lanjutkan</button>}</div></td></tr>;})}</tbody></table>{!history.length&&<p className="empty-note">{historyData.loading?"Memuat history…":"Belum ada history yang cocok."}</p>}</div><HistoryPager offset={offset} pageSize={pageSize} total={historyData.total} loading={historyData.loading} onOffset={setOffset}/></section>
     {preview&&<PdfPreview runId={preview.runId} activityId={preview.evidence.activityId} fileName={preview.evidence.fileName} confirmCrossUser={preview.confirmCrossUser===true} onClose={()=>setPreview(null)}/>}
-    {progress&&<TestingProgress progress={progress} running={ownProcessActive} formReady={formReady} accountBusy={accountBusy} onCancel={async()=>{await api("cancelRun",{id:activeProgressId.current});}} onClose={()=>setProgress(null)} onRetryEvidence={formReady&&latest&&reprocessOf(latest).retryEvidence?()=>retryEvidence(latest):undefined}/>} {testingError&&<ErrorDialog error={testingError} onClose={()=>setTestingError(null)}/>} {selectedRun&&(()=>{const request=object(selectedRun.request)?selectedRun.request:null;const context=request&&object(request.context)?request.context:null;const title=String(context?.service??selectedRun.notes??selectedRun.id);const pdf=pdfCountsOf(selectedRun);return createPortal(<div className="modal-backdrop" onClick={event=>{if(event.target===event.currentTarget)setSelectedRun(null);}}><div className="card edit-modal run-modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="dev-detail-title" onClick={event=>event.stopPropagation()}><div className="modal-header"><div><h2 id="dev-detail-title">Detail Testing</h2><p>{title}</p></div><CloseButton onClick={()=>setSelectedRun(null)}/></div><div className="modal-body"><EvaluationNotice run={selectedRun}/><section className="detail-summary" aria-label="Ringkasan pengujian"><dl><dt>Status</dt><dd><span className={`status-badge ${selectedRun.status.toLowerCase()}`}>{selectedRun.status}</span></dd><dt>Pelaksana</dt><dd>{operatorLabel(selectedRun).text}</dd><dt>API Service</dt><dd>{String(context?.service??"-")}</dd><dt>Dev Site</dt><dd>{String(context?.environment??"-")}</dd><dt>HTTP / SNAP</dt><dd>{selectedRun.http_status??"-"}{selectedRun.response_code?` / ${selectedRun.response_code}`:""}</dd><dt>PDF</dt><dd>{pdf.ready}/{pdf.required||0}{pdf.required>pdf.ready?" - belum lengkap":""}</dd></dl></section><ReprocessHistory run={selectedRun}/><details className="json-fold" open><summary>Request JSON</summary><pre className="snippet-code">{JSON.stringify(selectedRun.request,null,2)}</pre></details><details className="json-fold" open><summary>Response JSON</summary><pre className="snippet-code">{JSON.stringify(selectedRun.response,null,2)}</pre></details></div><div className="modal-footer"><div className="inline-actions">{reprocessOf(selectedRun).retryEvidence&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void retryEvidence(selectedRun)}>Proses Ulang Bukti</button>}{reprocessOf(selectedRun).resumeTesting&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void resumeRun(selectedRun)}>Lanjutkan Testing</button>}</div><button type="button" className="secondary-button" onClick={()=>setSelectedRun(null)}>Tutup</button></div></div></div>, document.body);})()} {evidenceRun&&<EvidenceDownloadDialog pdfs={pdfsOf(evidenceRun)} downloadingId={downloadingId} runId={evidenceRun.id} onClose={()=>setEvidenceRun(null)} onView={evidence=>{if(!confirmCrossUser(evidenceRun,"Preview PDF"))return;setPreview({runId:evidenceRun.id,evidence,confirmCrossUser:evidenceRun.operator_id!==state.user?.id});setEvidenceRun(null);}} onDownload={evidence=>downloadPdf(evidenceRun,evidence)} onZip={()=>downloadEvidenceZip(evidenceRun)}/>}
+    {progress&&<TestingProgress kind={progressKind} progress={progress} running={ownProcessActive} formReady={formReady} accountBusy={accountBusy} onCancel={async()=>{await api("cancelRun",{id:activeProgressId.current});}} onClose={()=>setProgress(null)} onRetryEvidence={formReady&&latest&&reprocessOf(latest).retryEvidence?()=>retryEvidence(latest):undefined}/>} {testingError&&<ErrorDialog error={testingError} onClose={()=>setTestingError(null)}/>} {selectedRun&&(()=>{const request=object(selectedRun.request)?selectedRun.request:null;const context=request&&object(request.context)?request.context:null;const title=String(context?.service??selectedRun.notes??selectedRun.id);const pdf=pdfCountsOf(selectedRun);return createPortal(<div className="modal-backdrop" onClick={event=>{if(event.target===event.currentTarget)setSelectedRun(null);}}><div className="card edit-modal run-modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="dev-detail-title" onClick={event=>event.stopPropagation()}><div className="modal-header"><ModalBackButton onClick={()=>setSelectedRun(null)}/><div><h2 id="dev-detail-title">Detail Testing</h2><p>{title}</p></div><CloseButton onClick={()=>setSelectedRun(null)}/></div><div className="modal-body"><EvaluationNotice run={selectedRun}/><section className="detail-summary" aria-label="Ringkasan pengujian"><dl><dt>Status</dt><dd><span className={`status-badge ${selectedRun.status.toLowerCase()}`}>{selectedRun.status}</span></dd><dt>Pelaksana</dt><dd>{operatorLabel(selectedRun).text}</dd><dt>API Service</dt><dd>{String(context?.service??"-")}</dd><dt>Dev Site</dt><dd>{String(context?.environment??"-")}</dd><dt>HTTP / SNAP</dt><dd>{selectedRun.http_status??"-"}{selectedRun.response_code?` / ${selectedRun.response_code}`:""}</dd><dt>PDF</dt><dd>{pdf.ready}/{pdf.required||0}{pdf.required>pdf.ready?" - belum lengkap":""}</dd></dl></section><ReprocessHistory run={selectedRun}/><details className="json-fold" open><summary>Request JSON</summary><pre className="snippet-code">{JSON.stringify(selectedRun.request,null,2)}</pre></details><details className="json-fold" open><summary>Response JSON</summary><pre className="snippet-code">{JSON.stringify(selectedRun.response,null,2)}</pre></details></div><div className="modal-footer"><div className="inline-actions">{reprocessOf(selectedRun).retryEvidence&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void retryEvidence(selectedRun)}>Proses Ulang Bukti</button>}{reprocessOf(selectedRun).resumeTesting&&<button type="button" className="secondary-button" disabled={formLocked} onClick={()=>void resumeRun(selectedRun)}>Lanjutkan Testing</button>}</div><button type="button" className="secondary-button" onClick={()=>setSelectedRun(null)}>Tutup</button></div></div></div>, document.body);})()} {evidenceRun&&<EvidenceDownloadDialog pdfs={pdfsOf(evidenceRun)} downloadingId={downloadingId} runId={evidenceRun.id} onClose={()=>setEvidenceRun(null)} onView={evidence=>{if(!confirmCrossUser(evidenceRun,"Preview PDF"))return;setPreview({runId:evidenceRun.id,evidence,confirmCrossUser:evidenceRun.operator_id!==state.user?.id});}} onDownload={evidence=>downloadPdf(evidenceRun,evidence)} onZip={()=>downloadEvidenceZip(evidenceRun)}/>}
   </div>;
 }
 
@@ -330,13 +352,13 @@ function ReprocessHistory({run}:{run:Run}){
     <pre className="testing-terminal">{lines.length?lines.map(entry=>`[${entry.at}] ${entry.text}`).join("\n"):"Log belum tersedia untuk history ini."}</pre>
   </>;
 }
-function ErrorDialog({error,onClose}:{error:TestingError;onClose:()=>void}){return <div className="modal-backdrop error-layer"><section className="card edit-modal error-dialog" role="alertdialog" aria-modal="true" aria-labelledby="testing-error-title"><div className="modal-header"><div><h2 id="testing-error-title">{error.summary}</h2></div><CloseButton onClick={onClose}/></div><div className="modal-body"><dl><div><dt>Tahap</dt><dd>{progressStages.find(item=>item.key===error.stage)?.label??error.stage}</dd></div><div><dt>Hasil</dt><dd>{error.outcome}</dd></div><div><dt>Kode HTTP</dt><dd>{error.httpStatus}</dd></div><div><dt>Penjelasan</dt><dd>{error.technical}</dd></div><div><dt>Saran</dt><dd>{error.suggestion}</dd></div></dl></div><div className="modal-footer"><button type="button" className="secondary-button" onClick={onClose}>Tutup</button></div></section></div>;}
+function ErrorDialog({error,onClose}:{error:TestingError;onClose:()=>void}){return <div className="modal-backdrop error-layer"><section className="card edit-modal error-dialog" role="alertdialog" aria-modal="true" aria-labelledby="testing-error-title"><div className="modal-header"><ModalBackButton onClick={onClose}/><div><h2 id="testing-error-title">{error.summary}</h2></div><CloseButton onClick={onClose}/></div><div className="modal-body"><dl><div><dt>Tahap</dt><dd>{progressStages.find(item=>item.key===error.stage)?.label??error.stage}</dd></div><div><dt>Hasil</dt><dd>{error.outcome}</dd></div><div><dt>Kode HTTP</dt><dd>{error.httpStatus}</dd></div><div><dt>Penjelasan</dt><dd>{error.technical}</dd></div><div><dt>Saran</dt><dd>{error.suggestion}</dd></div></dl></div><div className="modal-footer"><button type="button" className="secondary-button" onClick={onClose}>Tutup</button></div></section></div>;}
 function EvidenceDownloadDialog({pdfs,downloadingId,onClose,onDownload,onView,onZip}:{pdfs:EvidenceChoice[];downloadingId:string;runId:string;onClose:()=>void;onDownload:(evidence:EvidenceChoice)=>void;onView:(evidence:EvidenceChoice)=>void;onZip:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null),busy=!!downloadingId;
   useEffect(()=>{const node=dialog.current;node?.showModal();return()=>node?.close();},[]);
   const ready=pdfs.filter(item=>item.pdfReady&&item.activityId).length;
   return <dialog ref={dialog} onCancel={event=>{if(busy)event.preventDefault();else onClose();}} aria-labelledby="evidence-dialog-title" className="edit-modal app-dialog evidence-dialog">
-    <div className="modal-header"><div><h2 id="evidence-dialog-title">PDF resmi ASPI</h2><p>{ready}/{pdfs.length||0} PDF untuk API yang di-hit</p></div><CloseButton onClick={onClose} disabled={busy}/></div>
+    <div className="modal-header"><ModalBackButton onClick={onClose} disabled={busy}/><div><h2 id="evidence-dialog-title">PDF resmi ASPI</h2><p>{ready}/{pdfs.length||0} PDF untuk API yang di-hit</p></div><CloseButton onClick={onClose} disabled={busy}/></div>
     <div className="modal-body">
       {pdfs.map(item=><div key={item.rowKey||item.activityId||item.fileName} className="evidence-row"><span className="min-w-0 text-sm">{item.fileName}{!item.pdfReady&&<span className="block text-slate-500">PDF belum tersedia</span>}</span><div className="inline-actions"><IconButton action="preview" disabled={busy||!item.pdfReady} onClick={()=>onView(item)}/><IconButton action="download" disabled={busy||!item.pdfReady} onClick={()=>onDownload(item)}/></div></div>)}
       {!pdfs.length&&<p className="helper">Belum ada bukti PDF untuk pengujian ini.</p>}
@@ -345,5 +367,5 @@ function EvidenceDownloadDialog({pdfs,downloadingId,onClose,onDownload,onView,on
     <div className="modal-footer"><button type="button" className="primary-button" disabled={busy||!pdfs.length||pdfs.some(item=>!item.pdfReady)} onClick={onZip}>Unduh semua (.zip)</button></div>
   </dialog>;
 }
-function Select({label,value,options,onChange,disabled=false}:{label:string;value:string;options:Item[];onChange:(id:string)=>void;disabled?:boolean}){return <label className="form-field"><span>{label}</span><select aria-label={label} required value={value} disabled={disabled} onChange={event=>onChange(event.target.value)}><option value="">Pilih {label}</option>{options.map(item=><option key={item.id} value={item.id}>{item.name}{item.kind==="endpoint"?` - ${[String(item.data.method??"POST"),String(item.data.path??"")].filter(Boolean).join(" ")}`:""}</option>)}</select></label>;}
-function CloseButton({onClick,disabled=false}:{onClick:()=>void;disabled?:boolean}){return <button type="button" className="close-button" title="Tutup" aria-label="Tutup" disabled={disabled} onClick={onClick}><UiIcon name="close"/></button>;}
+function Select({label,value,options,onChange,disabled=false}:{label:string;value:string;options:Item[];onChange:(id:string)=>void;disabled?:boolean}){return <label className="form-field"><span>{label} *</span><select aria-label={label} required value={value} disabled={disabled} onChange={event=>onChange(event.target.value)}><option value="">Pilih {label}</option>{options.map(item=><option key={item.id} value={item.id}>{item.name}{item.kind==="endpoint"?` - ${[String(item.data.method??"POST"),String(item.data.path??"")].filter(Boolean).join(" ")}`:""}</option>)}</select></label>;}
+function CloseButton({onClick,disabled=false}:{onClick:()=>void;disabled?:boolean}){return <button type="button" className="close-button" title="Tutup dialog" aria-label="Tutup dialog" disabled={disabled} onClick={onClick}><UiIcon name="close"/></button>;}

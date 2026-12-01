@@ -17,7 +17,7 @@ import {
   resolveSignerUrl,
   snapUtilityKind,
   snapUtilityRequest,
-  toAspiPrivateKey,
+  normalizeHitApiPrivateKey,
   ensureFutureTimestamp,
   minifyJsonBody,
   normalizeSignatureMode,
@@ -64,8 +64,11 @@ function signatureHitError(kind:"auth"|"service",raw:string,httpStatus:number|nu
 function signatureAuthMaterial(provider:RecordRow){
   const dedicated=decrypt(value(provider,"signatureAuthPrivateKey")).trim();
   if(!dedicated)throw {error:"Private Key Signature Authentication belum diisi untuk mode HIT_API.",status:400};
-  try{return toAspiPrivateKey(dedicated);}catch{
-    throw {error:"Private Key Signature Authentication tidak valid. Isi PEM yang utuh.",status:400};
+  let related="";
+  try{related=decrypt(value(provider,"privateKey"));}catch{related="";}
+  try{return normalizeHitApiPrivateKey(dedicated,related);}catch(error){
+    const message=error&&typeof error==="object"&&"error" in error?String((error as {error:unknown}).error):"";
+    throw {error:message||"Private Key Signature Authentication harus base64 RSA satu baris yang utuh.",status:400};
   }
 }
 

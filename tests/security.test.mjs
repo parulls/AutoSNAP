@@ -58,6 +58,7 @@ test("ASPI session lock spans backend instances and releases only its own lease"
   try{
     const session=await first.getAuthenticatedContext(user,"aspi",async()=>true);
     await assert.rejects(second.getAuthenticatedContext(user,"aspi",async()=>true),/sedang digunakan/);
+    await assert.rejects(second.getAuthenticatedContext(user,"bank.example",async()=>true),/sedang digunakan/);
     assert.equal((await db.query("SELECT * FROM autosnap_automation_leases")).length,1);
     await session.release();
     const next=await second.getAuthenticatedContext(user,"aspi",async()=>true);await next.release();

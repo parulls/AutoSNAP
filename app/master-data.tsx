@@ -13,7 +13,9 @@ import UiIcon from "./ui-icon";
 import IconButton from "./icon-button";
 import DataTable from "./data-table";
 import PaginationBar, { PageSizeSelect } from "./pagination-bar";
+import OptionalFields from "./optional-fields";
 import ApiServiceManager from "./api-service-manager";
+import ModalBackButton from "./modal-back";
 
 type Kind = "snap_user" | "dev_site" | "endpoint" | "sim_provider" | "api_service";
 const labels: Record<Kind, string> = { snap_user: "User SNAP", dev_site: "Dev Site Client", endpoint: "Dev Site Endpoint", sim_provider: "Penyedia Client Simulator", api_service: "Service API Workspace" };
@@ -290,13 +292,13 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   const client = linkDevSite(state.records, selectedSite).client;
   const selectedClient = selectedRecord?.kind === "client" ? selectedRecord : client;
   const owner = users.find((x) => x.id === value(selectedSite, "defaultUserId"));
-  const field = (key: string, label: string, multiline = false, secret = false, maxLength?: number) => <label className={`form-field${multiline ? " wide" : ""}`}><span>{label}</span>{multiline ? <textarea rows={6} required={label.endsWith("*")} spellCheck={false} value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} /> : secret ? <PasswordInput autoComplete="off" value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} /> : <input required={label.endsWith("*")} maxLength={maxLength} type={key === "email" ? "email" : "text"} autoComplete="off" value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} />}</label>;
+  const field = (key: string, label: string, multiline = false, secret = false, maxLength?: number) => <label className={`form-field${multiline ? " wide" : ""}`}><span>{label}</span>{multiline ? <textarea rows={6} required={label.endsWith("*")} spellCheck={false} value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} /> : secret ? <PasswordInput required={label.endsWith("*")} autoComplete="off" value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} /> : <input required={label.endsWith("*")} maxLength={maxLength} type={key === "email" ? "email" : "text"} autoComplete="off" value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} />}</label>;
   const ts = asObject(draft.data.timestampConfig) ? draft.data.timestampConfig as { offsetMinutes?: number; includeMillis?: boolean } : { offsetMinutes: 420, includeMillis: false };
   const accessMode = String(draft.data.signatureAccessTokenMode ?? "FUNCTION") === "NONE" ? "FUNCTION" : String(draft.data.signatureAccessTokenMode ?? "FUNCTION");
   const serviceMode = String(draft.data.signatureServiceMode ?? "FUNCTION") === "NONE" ? "FUNCTION" : String(draft.data.signatureServiceMode ?? "FUNCTION");
   const needsSecret = serviceMode === "FUNCTION" || serviceMode === "HIT_API";
-  const hitApiSigning = accessMode === "HIT_API" || serviceMode === "HIT_API";
-  const newProvider = editing === "new";
+  const hasSaved = (key: string) => editing && editing !== "new" && Boolean(editing.data[key]);
+  const keyField = accessMode === "FUNCTION" ? "privateKey" : "signatureAuthPrivateKey";
   const endpointField = (key: string, label: string, placeholder: string) =>
     <label className="form-field"><span>{label}</span>
       <input required={label.includes("*")} spellCheck={false} autoComplete="off" placeholder={placeholder} value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} />
@@ -399,45 +401,39 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
     {kind === "endpoint" && <p className="helper">Dev Site Endpoint terpisah dari Penyedia Client Simulator. Kelola API Service Dev Site juga dari Detail Dev Site Client.</p>}
     {kind === "sim_provider" && <p className="helper">Client Secret dan Private Key disimpan terenkripsi. Kelola API Service dari tombol Detail pada penyedia.</p>}
     {pendingDelete && <div className={`modal-backdrop ${detailProvider || detailSite || editing || serviceEditor || connection ? "confirm" : "nested"}`} onClick={(event) => { if (event.target === event.currentTarget && !busy) setPendingDelete(null); }}><div className="card edit-modal modal-md" role="dialog" aria-modal="true" aria-labelledby="delete-title" onClick={(event) => event.stopPropagation()}>
-      <div className="modal-header"><div><h2 id="delete-title">Konfirmasi Hapus</h2><p>{pendingDelete.name}</p></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={() => setPendingDelete(null)}><UiIcon name="close" /></button></div>
+      <div className="modal-header"><ModalBackButton onClick={() => setPendingDelete(null)} disabled={busy} /><div><h2 id="delete-title">Konfirmasi Hapus</h2><p>{pendingDelete.name}</p></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={() => setPendingDelete(null)}><UiIcon name="close" /></button></div>
       <div className="modal-body"><p>{deleteMessage(pendingDelete)}</p></div>
       <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={() => setPendingDelete(null)}>Batal</button><button type="button" className="danger-button" disabled={busy} onClick={() => void remove(pendingDelete)}>{busy ? "Menghapus..." : "Konfirmasi"}</button></div>
     </div></div>}
 
     {editing && <div className={`modal-backdrop${detailProvider ? " nested" : ""}`}><form className="card edit-modal" onSubmit={save} role="dialog" aria-modal="true">
-      <div className="modal-header"><div><h2>{editing === "new" ? "Tambah" : "Edit"} {labels[kind]}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={() => { setEditing(null); setModalError(""); }}><UiIcon name="close" /></button></div>
+      <div className="modal-header"><ModalBackButton onClick={() => { setEditing(null); setModalError(""); }} disabled={busy} /><div><h2>{editing === "new" ? "Tambah" : "Edit"} {labels[kind]}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={() => { setEditing(null); setModalError(""); }}><UiIcon name="close" /></button></div>
       <div className="modal-body">
         {modalError && <div className="form-error" role="alert">{modalError}</div>}
         <div className="form-grid">
           <label className="form-field"><span>Nama *</span><input required maxLength={120} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
-          {kind === "snap_user" && <>{field("displayUsername", "Username User SNAP")}{field("email", "Email SNAP")}{field("password", "Password SNAP", false, true)}</>}
+          {kind === "snap_user" && <OptionalFields title="Identitas dan akses portal">{field("displayUsername", "Username User SNAP")}{field("email", "Email SNAP")}{field("password", "Password SNAP", false, true)}</OptionalFields>}
           {kind === "sim_provider" && <>
             {field("baseUrl", "Base URL (HTTPS) *")}
             {field("clientId", "Client ID *")}
-            {field("clientSecret", newProvider && needsSecret ? "Client Secret *" : "Client Secret", false, true)}
+            {field("clientSecret", !hasSaved("clientSecret") && needsSecret ? "Client Secret *" : "Client Secret", false, true)}
             {field("partnerId", "X-PARTNER-ID *")}
             {field("channelId", "CHANNEL-ID *", false, false, 5)}
             {field("deviceId", "X-DEVICE-ID *")}
             <div className="signing-pair wide">
-              <label className="form-field"><span>Mode Signature Access Token</span><select value={accessMode} onChange={(e) => patch("signatureAccessTokenMode", e.target.value)}><option value="FUNCTION">Function</option><option value="HIT_API">Hit API</option></select></label>
-              {accessMode === "FUNCTION" && field("privateKey", "Private Key PEM", true)}
-              {accessMode === "FUNCTION" && <p className="helper wide">Opsional saat menyimpan penyedia. Private Key baru diperlukan ketika Function Signature Access Token dijalankan.</p>}
-              {accessMode === "FUNCTION" && editing !== "new" && <p className="helper wide">Kosongkan saat edit untuk mempertahankan Private Key yang sudah tersimpan.</p>}
+              <label className="form-field"><span>Mode Signature Authentication *</span><select required value={accessMode} onChange={(e) => patch("signatureAccessTokenMode", e.target.value)}><option value="FUNCTION">Function</option><option value="HIT_API">Hit API</option></select></label>
+              {accessMode === "HIT_API" && endpointField("signatureAccessTokenUrl", "Endpoint Signature Authentication *", "/api/v1.0.0/utilities/signature-auth")}
+              {accessMode === "FUNCTION"
+                ? field("privateKey", `Private Key PEM${hasSaved("privateKey") ? " (tersimpan)" : " *"}`, true)
+                : <label className="form-field wide"><span>{`Private Key Signature Authentication${hasSaved("signatureAuthPrivateKey") ? " (tersimpan)" : " *"}`}</span><textarea rows={4} required={!hasSaved("signatureAuthPrivateKey")} spellCheck={false} autoComplete="off" placeholder="Tempel seluruh base64, satu baris" value={String(draft.data.signatureAuthPrivateKey ?? "")} onChange={(e) => patch("signatureAuthPrivateKey", e.target.value)} /><small className="helper">Tempel seluruh base64 sampai habis. Awalannya saja belum cukup karena kunci satu baris ini panjangnya ratusan karakter.</small></label>}
+              {hasSaved(keyField) && <p className="helper wide">Isi hanya untuk mengganti kunci tersimpan. Kunci Function dan kunci Hit API disimpan terpisah.</p>}
             </div>
-            <details className="advanced-settings wide" open={hitApiSigning || undefined}>
-              <summary>Pengaturan opsional</summary>
-              <div className="form-grid">
+            <div className="signing-pair wide">
+              <label className="form-field"><span>Mode Signature Service *</span><select required value={serviceMode} onChange={e => patch("signatureServiceMode", e.target.value)}><option value="FUNCTION">Function</option><option value="HIT_API">Hit API</option></select></label>
+              {serviceMode === "HIT_API" && endpointField("signatureServiceUrl", "Endpoint Signature Service *", "/api/v1.0.0/utilities/signature-service")}
+            </div>
+            <OptionalFields>
                 {endpointField("accessTokenUrl", "Endpoint Access Token", "/api/v1.0/access-token/b2b")}
-                <div className="signing-pair wide">
-                  <span />
-                  {accessMode === "HIT_API" ? endpointField("signatureAccessTokenUrl", "Endpoint Signature Authentication *", "/api/v1.0.0/utilities/signature-auth") : <span />}
-                  {accessMode === "HIT_API" && field("signatureAuthPrivateKey", "Private Key Signature Authentication", true)}
-                  {accessMode === "HIT_API" && <p className="helper wide">Opsional saat menyimpan; diperlukan saat endpoint Signature Authentication dipanggil. Kosongkan saat edit untuk mempertahankan key tersimpan.</p>}
-                </div>
-                <div className="signing-pair wide">
-                  <label className="form-field"><span>Mode Signature Service</span><select value={serviceMode} onChange={(e) => patch("signatureServiceMode", e.target.value)}><option value="FUNCTION">Function</option><option value="HIT_API">Hit API</option></select></label>
-                  {serviceMode === "HIT_API" ? endpointField("signatureServiceUrl", "Endpoint Signature Service *", "/api/v1.0.0/utilities/signature-service") : <span />}
-                </div>
                 <label className="form-field"><span>RSA Encoding</span><select value={String(draft.data.rsaEncoding ?? "base64")} onChange={(e) => patch("rsaEncoding", e.target.value)}><option value="base64">Base64</option><option value="hex">Hex</option></select></label>
                 <label className="form-field"><span>HMAC Encoding</span><select value={String(draft.data.hmacEncoding ?? "base64")} onChange={(e) => patch("hmacEncoding", e.target.value)}><option value="base64">Base64</option><option value="hex">Hex</option></select></label>
                 <label className="form-field"><span>Offset timezone (menit)</span><input type="number" value={Number(ts.offsetMinutes ?? 420)} onChange={(e) => patch("timestampConfig", { ...ts, offsetMinutes: Number(e.target.value) })} /></label>
@@ -446,8 +442,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
                 {field("ipAddress", "X-IP-ADDRESS")}
                 {field("latitude", "X-LATITUDE")}
                 {field("longitude", "X-LONGITUDE")}
-              </div>
-            </details>
+            </OptionalFields>
           </>}
         </div>
         <p className="helper form-footnote">* wajib diisi</p>
@@ -456,7 +451,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
     </form></div>}
 
     {serviceEditor && <div className="modal-backdrop nested" onClick={(event) => { if (event.target === event.currentTarget && !busy) requestCloseService(); }}><form className="card edit-modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="sim-service-title" onSubmit={saveService} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape" && !busy) { event.preventDefault(); requestCloseService(); } }}>
-      <div className="modal-header"><div><h2 id="sim-service-title">{serviceEditor.service ? "Edit" : "Tambah"} API Service — {providerName}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={requestCloseService}><UiIcon name="close" /></button></div>
+      <div className="modal-header"><ModalBackButton onClick={requestCloseService} disabled={busy} /><div><h2 id="sim-service-title">{serviceEditor.service ? "Edit" : "Tambah"} API Service — {providerName}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={requestCloseService}><UiIcon name="close" /></button></div>
       <div className="modal-body">
         {modalError && <div className="form-error" role="alert">{modalError}</div>}
         <div className="form-grid">
@@ -464,10 +459,10 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
           <label className="form-field"><span>Nama API Service *</span><input required maxLength={120} value={serviceDraft.name} onChange={(e) => setServiceDraft({ ...serviceDraft, name: e.target.value })} /></label>
           <label className="form-field"><span>HTTP Method *</span><select required aria-label="HTTP Method" value={serviceDraft.method} onChange={(e) => setServiceDraft({ ...serviceDraft, method: e.target.value })}><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select></label>
           <label className="form-field wide"><span>Endpoint *</span><input required value={serviceDraft.path} onChange={(e) => setServiceDraft({ ...serviceDraft, path: e.target.value })} placeholder="/api/v1.0/..." /></label>
-          <label className="form-field wide"><span>Default Request Body JSON</span><textarea rows={8} spellCheck={false} value={serviceDraft.defaultBody} onChange={(e) => setServiceDraft({ ...serviceDraft, defaultBody: e.target.value })} /></label>
           <details className="advanced-settings wide">
-            <summary>Override dan expected response</summary>
+            <summary>Body, override dan expected response</summary>
             <div className="form-grid">
+          <label className="form-field wide"><span>Default Request Body JSON</span><textarea rows={8} spellCheck={false} value={serviceDraft.defaultBody} onChange={(e) => setServiceDraft({ ...serviceDraft, defaultBody: e.target.value })} /></label>
               <label className="form-field"><span>CHANNEL-ID</span><input maxLength={5} value={serviceDraft.channelId} onChange={(e) => setServiceDraft({ ...serviceDraft, channelId: e.target.value })} /></label>
               <label className="form-field"><span>X-DEVICE-ID</span><input value={serviceDraft.deviceId} onChange={(e) => setServiceDraft({ ...serviceDraft, deviceId: e.target.value })} /></label>
               <label className="form-field"><span>X-PARTNER-ID</span><input maxLength={36} value={serviceDraft.partnerId} onChange={(e) => setServiceDraft({ ...serviceDraft, partnerId: e.target.value })} /></label>
@@ -482,7 +477,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
       <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={requestCloseService}>Batal</button><button className="primary-button" disabled={busy}>{busy ? "Menyimpan..." : "Simpan"}</button></div>
     </form></div>}
     {discardServiceOpen && <div className="modal-backdrop confirm" onClick={(event) => { if (event.target === event.currentTarget) setDiscardServiceOpen(false); }}><div className="card edit-modal modal-md" role="dialog" aria-modal="true" aria-labelledby="discard-service-title" onClick={(event) => event.stopPropagation()}>
-      <div className="modal-header"><div><h2 id="discard-service-title">Buang perubahan?</h2><p>Form API Service masih berisi data yang belum disimpan.</p></div><button type="button" className="close-button" aria-label="Tutup" onClick={() => setDiscardServiceOpen(false)}><UiIcon name="close" /></button></div>
+      <div className="modal-header"><ModalBackButton onClick={() => setDiscardServiceOpen(false)} /><div><h2 id="discard-service-title">Buang perubahan?</h2><p>Form API Service masih berisi data yang belum disimpan.</p></div><button type="button" className="close-button" aria-label="Tutup" onClick={() => setDiscardServiceOpen(false)}><UiIcon name="close" /></button></div>
       <div className="modal-footer"><button type="button" className="secondary-button" onClick={() => setDiscardServiceOpen(false)}>Batal</button><button type="button" className="danger-button" onClick={discardService}>Konfirmasi</button></div>
     </div></div>}
     {connection && <ConnectionForm nested={!!detailSite} client={selectedClient} environment={selectedSite} user={owner} users={users} api={api} reload={async () => { await reload(); await loadList(); }} onClose={() => setConnection(null)} onSaved={() => { setConnection(null); setNotice("Dev Site Client disimpan."); }} />}

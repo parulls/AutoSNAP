@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "AutoSNAP — API Testing",
+  title: "AutoSNAP",
   description: "Sistem pengujian API SNAP untuk QA dan developer.",
   icons: { icon: "/favicon.svg", shortcut: "/favicon.svg" },
 };

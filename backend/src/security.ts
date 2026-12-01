@@ -32,8 +32,13 @@ export function decrypt(value:string){
 }
 export function rsaSignature(privateKey:string,input:string,encoding:"hex"|"base64"="base64"){return signRsa("RSA-SHA256",Buffer.from(input),privateKey).toString(encoding);}
 export function hmacSignature(secret:string,input:string,encoding:"hex"|"base64"="hex"){return createHmac("sha512",secret).update(input).digest(encoding);}
-export function redact(value:unknown):unknown{
-  if(Array.isArray(value))return value.map(redact);
-  if(value&&typeof value==="object")return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,/(authorization|cookie|token|secret|password|private.?key|signature|carddata|cardno|cardnumber|accountno|authcode|seamlessdata|seamlesssign|phone|msisdn|email|otp|pin|nik|ktp|customername|beneficiary)/i.test(k)?"[REDACTED]":redact(v)]));
+export function redact(value: unknown, sensitiveValues: readonly string[] = []): unknown {
+  const containsSecret = (text: string) => sensitiveValues.some(secret => text.includes(secret));
+  if (typeof value === "string" && containsSecret(value)) return "[REDACTED]";
+  if (Array.isArray(value)) return value.map(item => redact(item, sensitiveValues));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+    containsSecret(key) ? "[REDACTED]" : key,
+    /(authorization|cookie|token|secret|password|private.?key|signature|carddata|cardno|cardnumber|accountno|authcode|seamlessdata|seamlesssign|phone|msisdn|email|otp|pin|nik|ktp|customername|beneficiary)/i.test(key) ? "[REDACTED]" : redact(item, sensitiveValues),
+  ]));
   return value;
 }

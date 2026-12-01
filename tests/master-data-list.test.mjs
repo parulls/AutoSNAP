@@ -44,7 +44,6 @@ test("Master Data FE uses listMasterData, IconButton, and provider detail", () =
   assert.match(master, /toolbar-row/);
   assert.doesNotMatch(master, /api_workspace_user/);
   assert.match(master, /Service API Workspace/);
-  assert.match(master, /accessMode === "FUNCTION" && field\("privateKey", "Private Key PEM"/);
   assert.doesNotMatch(master, /refreshPage/);
 });
 

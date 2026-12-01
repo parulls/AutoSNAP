@@ -20,9 +20,10 @@ function asViewer(viewer:string|HistoryViewer):HistoryViewer{
 }
 
 function normalizeRole(raw:unknown){
-  const role=String(raw??"").toLowerCase();
+  const role=String(raw??"").trim().toLowerCase();
   if(role==="admin")return "admin";
   if(role==="petugas"||role==="tester")return "petugas";
+  if(/^[a-z][a-z0-9_]{1,39}$/.test(role))return role;
   return "";
 }
 
@@ -110,33 +111,53 @@ export async function readHistory(db:DatabaseService,viewerInput:string|HistoryV
   }
 
   const from=`FROM autosnap_runs r LEFT JOIN autosnap_users u ON u.id=r.operator_id WHERE ${where}`;
-  type Row=RunRow&{op_name:string|null;op_username:string|null;op_role:string|null;op_active:boolean|null};
-  const [rows,summary,byOperator]=await Promise.all([
-    db.query<Row>(`SELECT r.*,u.name AS op_name,u.username AS op_username,u.role AS op_role,u.active AS op_active ${from} ORDER BY r.created_at DESC,r.id DESC LIMIT $${params.length+1} OFFSET $${params.length+2}`,[...params,limit,offset]),
+  const [rows,summary,byOperator,roleRows]=await Promise.all([
+    db.query<HistoryRow>(`SELECT r.*,u.name AS op_name,u.username AS op_username,u.role AS op_role,u.active AS op_active ${from} ORDER BY r.created_at DESC,r.id DESC LIMIT $${params.length+1} OFFSET $${params.length+2}`,[...params,limit,offset]),
     db.one<{total:number;dev:number;simulator:number;workspace:number;passed:number;completed:number;failed:number;errors:number;cancelled:number;running:number}>(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE r.mode<>'mock' AND r.mode<>'client_sim' AND r.mode<>'api_workspace')::int AS dev,COUNT(*) FILTER (WHERE r.mode='client_sim')::int AS simulator,COUNT(*) FILTER (WHERE r.mode='api_workspace')::int AS workspace,COUNT(*) FILTER (WHERE UPPER(r.status)='PASSED')::int AS passed,COUNT(*) FILTER (WHERE UPPER(r.status)='COMPLETED')::int AS completed,COUNT(*) FILTER (WHERE UPPER(r.status)='FAILED')::int AS failed,COUNT(*) FILTER (WHERE UPPER(r.status) IN ('AUTOMATION_ERROR','VALIDATION_ERROR'))::int AS errors,COUNT(*) FILTER (WHERE UPPER(r.status)='CANCELLED')::int AS cancelled,COUNT(*) FILTER (WHERE UPPER(r.status)='RUNNING')::int AS running ${from}`,params),
     canViewAll
-      ? db.query<{operator_id:string|null;name:string;username:string;role:string;total:number;passed:number;failed:number;completed:number}>(`SELECT r.operator_id,COALESCE(MAX(r.request_json->'operator'->>'name'),MAX(u.name),'Tidak diketahui') AS name,COALESCE(MAX(r.request_json->'operator'->>'username'),MAX(u.username),'-') AS username,COALESCE(MAX(r.request_json->'operator'->>'role'),MAX(CASE WHEN u.role='tester' THEN 'petugas' ELSE u.role END),'unknown') AS role,COUNT(*)::int AS total,COUNT(*) FILTER (WHERE UPPER(r.status)='PASSED')::int AS passed,COUNT(*) FILTER (WHERE UPPER(r.status)='FAILED')::int AS failed,COUNT(*) FILTER (WHERE UPPER(r.status)='COMPLETED')::int AS completed ${from} GROUP BY r.operator_id ORDER BY total DESC,name ASC LIMIT 50`,params)
+      ? db.query<{operator_id:string|null;name:string;username:string;role:string;total:number;passed:number;failed:number;completed:number;errors:number;cancelled:number;running:number;dev:number;simulator:number;workspace:number}>(`SELECT r.operator_id,COALESCE(MAX(r.request_json->'operator'->>'name'),MAX(u.name),'Tidak diketahui') AS name,COALESCE(MAX(r.request_json->'operator'->>'username'),MAX(u.username),'-') AS username,COALESCE(MAX(r.request_json->'operator'->>'role'),MAX(CASE WHEN u.role='tester' THEN 'petugas' ELSE u.role END),'unknown') AS role,COUNT(*)::int AS total,COUNT(*) FILTER (WHERE UPPER(r.status)='PASSED')::int AS passed,COUNT(*) FILTER (WHERE UPPER(r.status)='FAILED')::int AS failed,COUNT(*) FILTER (WHERE UPPER(r.status)='COMPLETED')::int AS completed,COUNT(*) FILTER (WHERE UPPER(r.status) IN ('AUTOMATION_ERROR','VALIDATION_ERROR'))::int AS errors,COUNT(*) FILTER (WHERE UPPER(r.status)='CANCELLED')::int AS cancelled,COUNT(*) FILTER (WHERE UPPER(r.status)='RUNNING')::int AS running,COUNT(*) FILTER (WHERE r.mode<>'mock' AND r.mode<>'client_sim' AND r.mode<>'api_workspace')::int AS dev,COUNT(*) FILTER (WHERE r.mode='client_sim')::int AS simulator,COUNT(*) FILTER (WHERE r.mode='api_workspace')::int AS workspace ${from} GROUP BY r.operator_id ORDER BY total DESC,name ASC LIMIT 50`,params)
       : Promise.resolve([]),
+    db.query<{id:string;name:string}>("SELECT id,name FROM autosnap_roles"),
   ]);
-
-  const runs:HistoryRun[]=rows.map(row=>{
-    const request=row.request_json&&typeof row.request_json==="object"&&!Array.isArray(row.request_json)?row.request_json as Record<string,unknown>:{};
-    const snap=request.operator&&typeof request.operator==="object"&&!Array.isArray(request.operator)?request.operator as Record<string,unknown>:null;
-    const snapRole=normalizeRole(snap?.role)||"";
-    const liveRole=normalizeRole(row.op_role)||"";
-    const hasSnap=!!(snap&&(snap.name||snap.username||snap.id));
-    const id=row.operator_id??(typeof snap?.id==="string"?snap.id:null);
-    const name=String(snap?.name??row.op_name??"").trim()||(id?"Pengguna tidak tersedia":"Tidak diketahui");
-    const username=String(snap?.username??row.op_username??"").trim()||"-";
-    const role=snapRole||liveRole||"unknown";
-    return {
-      id:row.id,operator_id:row.operator_id,client_id:row.client_id,project_id:row.project_id,environment_id:row.environment_id,user_id:row.user_id,service_id:row.service_id,endpoint_id:row.endpoint_id,scenario_id:row.scenario_id,mode:row.mode,status:row.status,http_status:row.http_status,response_code:row.response_code,expected_code:row.expected_code,duration_ms:row.duration_ms,request_json:row.request_json,response_json:row.response_json,notes:row.notes,created_at:row.created_at,
-      request:row.request_json,response:row.response_json,
-      operator:{id,name,username,role:role==="admin"?"admin":role==="petugas"?"petugas":"unknown",mine:!!id&&id===viewer.id,source:hasSnap?"snapshot":id&&row.op_name!=null?"live":"unknown"},
-    };
+  const roleName=new Map(roleRows.map(role=>[role.id,role.name]));
+  const operators=byOperator.map(row=>{
+    const role=row.role==="tester"?"petugas":row.role;
+    return {...row,role,roleName:roleName.get(role)??(role==="admin"?"Admin":role==="petugas"?"Petugas":role)};
   });
 
-  return {runs,summary,byOperator:canViewAll?byOperator:[],total:summary?.total??0,limit,offset,scope:canViewAll?scope:"mine"};
+  const runs:HistoryRun[]=rows.map(row=>presentRun(row,viewer));
+
+  return {runs,summary,byOperator:canViewAll?operators:[],total:summary?.total??0,limit,offset,scope:canViewAll?scope:"mine"};
+}
+
+type HistoryRow=RunRow&{op_name:string|null;op_username:string|null;op_role:string|null;op_active:boolean|null};
+
+function presentRun(row:HistoryRow,viewer:HistoryViewer):HistoryRun{
+  const request=row.request_json&&typeof row.request_json==="object"&&!Array.isArray(row.request_json)?row.request_json as Record<string,unknown>:{};
+  const snap=request.operator&&typeof request.operator==="object"&&!Array.isArray(request.operator)?request.operator as Record<string,unknown>:null;
+  const snapRole=normalizeRole(snap?.role)||"";
+  const liveRole=normalizeRole(row.op_role)||"";
+  const hasSnap=!!(snap&&(snap.name||snap.username||snap.id));
+  const id=row.operator_id??(typeof snap?.id==="string"?snap.id:null);
+  const name=String(snap?.name??row.op_name??"").trim()||(id?"Pengguna tidak tersedia":"Tidak diketahui");
+  const username=String(snap?.username??row.op_username??"").trim()||"-";
+  const role=snapRole||liveRole||"unknown";
+  return {
+    id:row.id,operator_id:row.operator_id,client_id:row.client_id,project_id:row.project_id,environment_id:row.environment_id,user_id:row.user_id,service_id:row.service_id,endpoint_id:row.endpoint_id,scenario_id:row.scenario_id,mode:row.mode,status:row.status,http_status:row.http_status,response_code:row.response_code,expected_code:row.expected_code,duration_ms:row.duration_ms,request_json:row.request_json,response_json:row.response_json,notes:row.notes,created_at:row.created_at,
+    request:row.request_json,response:row.response_json,
+    operator:{id,name,username,role:role||"unknown",mine:!!id&&id===viewer.id,source:hasSnap?"snapshot":id&&row.op_name!=null?"live":"unknown"},
+  };
+}
+
+/** One run for the dashboard detail and for opening that test in its module. */
+export async function readRun(db:DatabaseService,viewerInput:string|HistoryViewer,rawId:unknown){
+  const viewer=asViewer(viewerInput);
+  const id=String(rawId??"").trim();
+  if(!/^[A-Za-z0-9_-]{8,80}$/.test(id))throw {status:400,error:"ID pengujian tidak valid."};
+  const row=await db.one<HistoryRow>("SELECT r.*,u.name AS op_name,u.username AS op_username,u.role AS op_role,u.active AS op_active FROM autosnap_runs r LEFT JOIN autosnap_users u ON u.id=r.operator_id WHERE r.id=$1",[id]);
+  if(!row)throw {status:404,error:"Pengujian tidak ditemukan."};
+  if(!canAccessRun(viewer,row))throw {status:403,error:"Anda tidak dapat melihat pengujian ini."};
+  return {run:presentRun(row,viewer)};
 }
 
 export function canAccessRun(viewer:HistoryViewer,run:{operator_id:string|null}|null|undefined){

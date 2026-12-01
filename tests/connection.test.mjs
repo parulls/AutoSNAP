@@ -59,10 +59,7 @@ test("one connection form prepares the full hierarchy, preserves secrets on edit
     await assert.rejects(saveConnection(db,{name:"Duplicate",userId:snapUserId,client:{clientId:"client-qa"},environment:{mode:"mock"}}),error=>error.status===409);
     await assert.rejects(db.transaction(async query=>{await query("UPDATE autosnap_records SET name='SHOULD ROLLBACK' WHERE id=$1",[created.id]);throw Error("stop");}),/stop/);
     const [rolledBack]=await db.query("SELECT name FROM autosnap_records WHERE id=$1",[created.id]);assert.equal(rolledBack.name,"Sandbox Renamed");
-    const b2b2c=await saveConnection(db,{environmentId:created.id,userId:snapUserId,client:{deviceId:"device"},environment:{useCase:"B2B2C"}});
-    assert.ok(b2b2c.userId);
-    const [consumer]=await db.query("SELECT * FROM autosnap_records WHERE id=$1",[b2b2c.userId]);assert.equal(consumer.parent_id,null);assert.equal(consumer.data.customerToken,undefined,"token must come from the Security flow, not connection input");
-    const [linked]=await db.query("SELECT data FROM autosnap_records WHERE id=$1",[created.id]);assert.equal(linked.data.defaultUserId,consumer.id);
+    await assert.rejects(saveConnection(db,{environmentId:created.id,userId:snapUserId,client:{deviceId:"device"},environment:{useCase:"B2B2C"}}),error=>/B2B2C tidak dipakai/.test(error.error));
   }finally{await db.onModuleDestroy();}
 });
 
@@ -77,8 +74,10 @@ test("testing starts with explicit choices, no hidden target or manual token inp
     {id:"template",kind:"template",name:"Default",parentId:"endpoint",data:{body:JSON.stringify({partnerReferenceNo:"{{partner_reference_no}}",accountNo:"2000100101",additionalInfo:{}})}}
   ];
   const html=renderToStaticMarkup(createElement(Testing,{state:{records,runs:[],scenarios:[]},api:async()=>({}),reload:async()=>{},setError:()=>{},setNotice:()=>{}}));
-  assert.match(html,/<span>Dev Site Endpoint<\/span>/);assert.doesNotMatch(html,/<span>API Service<\/span>/);assert.match(html,/<span>User SNAP<\/span>/);assert.match(html,/<span>Dev Site Client<\/span>/);
-  assert.doesNotMatch(html,/<span>[^<]+ \*<\/span>/,"required markers stay in validation, not in visible labels");
+  for (const label of ["Dev Site Endpoint", "User SNAP", "Dev Site Client", "Jenis pengujian"]) {
+    assert.ok(html.includes("<span>" + label + " *</span>"), label + " has a visible required marker");
+  }
+  assert.doesNotMatch(html, /<span>API Service(?: \*)?<\/span>/);
   assert.match(html,/CHANNEL-ID/);assert.match(html,/History Testing/);assert.match(html,/Jalankan Testing/);
   assert.match(html,/disabled=""/);assert.doesNotMatch(html,/2000100101/,"a sample account is not selected before choosing a service");
   assert.doesNotMatch(html,/<span>Project<\/span>|Request Template|Access Token B2B/);

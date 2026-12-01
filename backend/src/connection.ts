@@ -31,9 +31,9 @@ export async function saveConnection(db:DatabaseService,input:Record<string,unkn
     delete environment.securityPortalUrl;
     delete environment.rsaEncoding;
     delete environment.hmacEncoding;
+    if(text(incomingEnvironment.useCase)==="B2B2C")fail("Use case B2B2C tidak dipakai. AutoSNAP hanya menjalankan B2B.");
     environment.useCase="B2B";
     environment.authFlow="token_b2b";
-    if(!["B2B","B2B2C"].includes(String(environment.useCase)))fail("Pilih use case B2B atau B2B2C.");
     if(!["token_b2b","provided_token"].includes(String(environment.authFlow)))fail("Koneksi saldo memerlukan token B2B otomatis atau token tersimpan.");
     const requestedSource=text(incomingClient.partnerIdSource)||String(oldClient?.data.partnerIdSource??"client_id");
     const requestedPartner=requestedSource==="client_id"?text(incomingClient.clientId):text(incomingClient.partnerId);
