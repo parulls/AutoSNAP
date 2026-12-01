@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import type { Run } from "./model";
+import UiIcon from "./ui-icon";
 import IconButton from "./icon-button";
 import PaginationBar from "./pagination-bar";
 
@@ -32,23 +33,27 @@ export function ResultSummary({
   notice?: ReactNode;
   actions?: ReactNode;
 }) {
-  const pdf = latest ? pdfCountsOf(latest) : { ready: 0, required: 0 };
+  if (!latest) return <section className="card response-card">
+    <h2>Hasil Testing</h2>
+    <div className="workspace-empty"><UiIcon name="workspace" size={26} /><span>Jalankan pengujian untuk melihat respons dan bukti ASPI.</span></div>
+  </section>;
+  const pdf = pdfCountsOf(latest);
   return (
     <section className="card response-card" aria-live="polite">
       <div className="section-header">
         <div>
           <h2>Hasil Testing</h2>
-          <p>{latest ? new Date(latest.created_at).toLocaleString("id-ID") : "Hasil testing akan muncul setelah pengujian dijalankan."}</p>
+          <p>{new Date(latest.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}</p>
         </div>
         {latest && <span className={`status-badge ${latest.status.toLowerCase()}`}>{latest.status}</span>}
       </div>
       <div className="response-summary">
         <div><span>HTTP Status</span><strong>{latest?.http_status ?? "—"}</strong></div>
         <div><span>SNAP Code</span><strong>{latest?.response_code ?? "—"}</strong></div>
-        <div><span>PDF ASPI</span><strong>{latest ? `${pdf.ready}/${pdf.required || "—"}` : "—"}</strong></div>
+        <div><span>PDF ASPI</span><strong>{`${pdf.ready}/${pdf.required || "—"}`}</strong></div>
       </div>
       {notice}
-      <pre className="response-code">{JSON.stringify(latest?.response ?? { message: "Hasil testing akan muncul setelah pengujian dijalankan." }, null, 2)}</pre>
+      <pre className="response-code">{JSON.stringify(latest.response ?? null, null, 2)}</pre>
       {actions}
     </section>
   );

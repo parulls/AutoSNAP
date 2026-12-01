@@ -1,18 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { navigateTabs } from "./tabs";
+import Button from "./button";
+import { useCallback, useEffect, useState } from "react";
 import AppModal from "./app-modal";
 import IconButton from "./icon-button";
 import ApiServiceImportModal from "./api-service-import-modal";
 import ApiServiceDocumentation, { type RequestHeaderField } from "./api-service-documentation";
-import ScenarioEditor, { type Scenario } from "./service-scenarios";
-import ServiceScriptEditor from "./service-script-editor";
-import { assertionsFromTestScript, bodyPathsFromScript, deriveBeforeScripts } from "./service-script";
+import ScenarioForm, { ScenarioTable, emptyScenarioDraft, scenarioDraftFrom, type Scenario, type ScenarioDraft } from "./service-scenarios";
 import OptionalFields from "./optional-fields";
 import DataTable from "./data-table";
 import type { Api } from "./model";
 
-type HeaderDraft = { name: string; value: string; required: boolean; editable: boolean; sensitive: boolean; configured?: boolean };
+type HeaderDraft = { id: string; name: string; description: string; value: string; required: boolean; editable: boolean; sensitive: boolean; configured?: boolean };
 type ParamDraft = { name: string; in: "query" | "path"; dataType: string; required: boolean; defaultValue: string; description: string; editable: boolean };
 type AuthHeader = { name: string; value: string; configured?: boolean };
 type ScriptDraft = { fn: string; header: string; payload: string; secret: string; variable?: string; basePath?: string; secretConfigured?: boolean };
@@ -48,11 +48,20 @@ const emptyConfig = (): ServiceConfig => ({
 });
 
 const listText = (value: string[] | string | undefined) => Array.isArray(value) ? value.join(", ") : String(value ?? "");
+const headerIdPattern = /^(?:legacy:[a-z0-9-]{1,80}|[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i;
+const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+function headerId(item: { id?: string; name?: string }) {
+  const id = String(item.id ?? "").trim();
+  if (headerIdPattern.test(id)) return id;
+  const name = String(item.name ?? "").trim().toLowerCase();
+  return name ? `legacy:${name}` : crypto.randomUUID();
+}
 
 function fromRow(row: ServiceRow): ServiceConfig {
   const config = row.config ?? emptyConfig();
   return {
-    headers: config.headers ?? [],
+    headers: (config.headers ?? []).map(item => ({ id: headerId(item), name: item.name ?? "", description: item.description ?? "", value: item.value ?? "", required: !!item.required, editable: item.editable !== false, sensitive: !!item.sensitive, configured: item.configured })),
     parameters: (config.parameters ?? []).map(item => ({ ...item, in: item.in === "path" ? "path" : "query" })),
     body: { mode: config.body?.mode ?? "none", template: config.body?.template ?? "", editable: config.body?.editable !== false, requiredFields: listText(config.body?.requiredFields), readOnlyFields: listText(config.body?.readOnlyFields) },
     auth: { type: config.auth?.type ?? "none", username: config.auth?.username ?? "", password: "", token: "", header: config.auth?.header || "X-API-KEY", in: config.auth?.in === "query" ? "query" : "header", passwordConfigured: config.auth?.passwordConfigured, tokenConfigured: config.auth?.tokenConfigured, headers: config.auth?.headers ?? [] },
@@ -60,7 +69,7 @@ function fromRow(row: ServiceRow): ServiceConfig {
     preRequest: config.preRequest ?? "",
     testScript: config.testScript ?? "",
     response: {
-      scenarios: config.response?.scenarios ?? [],
+      scenarios: (config.response?.scenarios ?? []).map(row => row.values ? row : { ...row, values: Object.fromEntries((config.headers ?? []).filter(item => item.value?.trim() && !item.sensitive).map(item => [headerId(item), item.value])) }),
       expectedHttpStatus: config.response?.expectedHttpStatus == null ? "" : String(config.response.expectedHttpStatus),
       expectedResponseCode: config.response?.expectedResponseCode ?? "",
       schema: config.response?.schema ?? "",
@@ -81,7 +90,8 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
   const [detail, setDetail] = useState<ServiceRow | null>(null);
   const [editorError, setEditorError] = useState("");
   const [editor, setEditor] = useState<ServiceRow | "new" | null>(null);
-  const [tab, setTab] = useState<"Params" | "Authorization" | "Headers" | "Body" | "Script" | "Setting">("Params");
+  const [tab, setTab] = useState<"Request Header" | "Body" | "Skenario">("Request Header");
+  const [scenarioEditor, setScenarioEditor] = useState<{ id: string | null; draft: ScenarioDraft } | null>(null);
   const [info, setInfo] = useState({ code: "", name: "", description: "", category: "", method: "POST", endpoint: "", active: true });
   const [config, setConfig] = useState<ServiceConfig>(emptyConfig());
 
@@ -103,7 +113,8 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
   function open(row: ServiceRow | "new") {
     setEditorError("");
     setEditor(row);
-    setTab("Params");
+    setTab("Request Header");
+    setScenarioEditor(null);
     setInfo(row === "new" ? { code: "", name: "", description: "", category: "", method: "POST", endpoint: "", active: true } : { code: row.code, name: row.name, description: row.description, category: row.category, method: row.method, endpoint: row.endpoint, active: row.active });
     setConfig(row === "new" ? emptyConfig() : fromRow(row));
   }
@@ -115,21 +126,14 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(code)) { setEditorError("Kode service harus 2–64 karakter: huruf, angka, titik, garis bawah, atau tanda hubung."); return; }
     if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(info.method)) { setEditorError("Method harus GET, POST, PUT, PATCH, atau DELETE."); return; }
     if (!info.endpoint.trim()) { setEditorError("Endpoint wajib diisi."); return; }
-    if (config.headers.some(row => !row.name.trim())) { setEditorError("Nama header wajib diisi."); return; }
-    if (config.parameters.some(row => !row.name.trim())) { setEditorError("Nama parameter wajib diisi."); return; }
-    if (info.active && config.auth.type === "basic" && !config.auth.password.trim() && !config.auth.passwordConfigured) { setEditorError("Password wajib diisi agar service dapat diaktifkan."); return; }
-    if (info.active && config.auth.type === "apikey" && !config.auth.token.trim() && !config.auth.tokenConfigured) { setEditorError("API key wajib diisi agar service dapat diaktifkan."); return; }
-    if (info.active && config.auth.type === "custom" && config.auth.headers.some(row => row.name.trim() && !row.value.trim() && !row.configured)) { setEditorError("Nilai header auth wajib diisi agar service dapat diaktifkan."); return; }
-    if (info.active && config.scripts.some(row => ["hmac_sha256", "hmac_sha512", "snap_access_token", "snap_service"].includes(row.fn) && !row.secret.trim() && !row.secretConfigured)) { setEditorError("Kredensial script wajib diisi agar service dapat diaktifkan."); return; }
+    const headerNames = config.headers.map(row => row.name.trim());
+    if (headerNames.some(name => !name)) { setEditorError("Nama parameter header wajib diisi."); return; }
+    if (headerNames.some(name => !headerNamePattern.test(name))) { setEditorError("Nama parameter header mengandung karakter yang tidak valid."); return; }
+    if (new Set(headerNames.map(name => name.toLowerCase())).size !== headerNames.length) { setEditorError("Nama parameter header dobel."); return; }
+    const invalidScenario = config.response.scenarios.find(row => !row.name.trim() || !/^\d{3}$/.test(String(row.httpStatus)) || Number(row.httpStatus) < 100 || Number(row.httpStatus) > 599);
+    if (invalidScenario) { setEditorError("Setiap skenario wajib memiliki nama dan Expected HTTP 100–599."); return; }
     if (config.body.mode === "json" && config.body.template.trim()) {
       try { JSON.parse(config.body.template); } catch { setEditorError("Template body harus berupa JSON yang valid."); return; }
-    }
-    if (config.response.expectedHttpStatus && (!/^\d{3}$/.test(config.response.expectedHttpStatus) || Number(config.response.expectedHttpStatus) < 100 || Number(config.response.expectedHttpStatus) > 599)) { setEditorError("Expected HTTP harus bernilai 100–599."); return; }
-    const invalidResponseCode = config.response.responseCodes.find(row => !row.code.trim() || !row.message.trim() || (row.httpStatus && (!/^\d{3}$/.test(row.httpStatus) || Number(row.httpStatus) < 100 || Number(row.httpStatus) > 599)));
-    if (invalidResponseCode) { setEditorError("Setiap daftar response code wajib memiliki code, message, dan HTTP 100–599 jika diisi."); return; }
-    if (config.response.schema.trim()) {
-      try { const schema = JSON.parse(config.response.schema); if (!schema || typeof schema !== "object" || Array.isArray(schema)) throw new Error(); }
-      catch { setEditorError("Response schema harus berupa object JSON yang valid."); return; }
     }
     setBusy(true);
     try {
@@ -138,17 +142,15 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
         id: editor && editor !== "new" ? editor.id : undefined,
         ...info,
         config: {
-          ...config,
-          headers: config.headers.filter(row => row.name.trim()),
-          parameters: config.parameters.filter(row => row.name.trim()),
-          auth: { ...config.auth, headers: config.auth.headers.filter(row => row.name.trim()) },
-          scripts: config.scripts.filter(row => row.header.trim() || row.fn),
+          headers: config.headers.filter(row => row.name.trim()).map(row => ({ id: row.id, name: row.name.trim(), description: row.description.trim() })),
           body: { ...config.body, requiredFields: fields(config.body.requiredFields), readOnlyFields: fields(config.body.readOnlyFields) },
           response: {
-            ...config.response,
-            expectedHttpStatus: config.response.expectedHttpStatus || null,
-            requiredFields: fields(config.response.requiredFields),
-            responseCodes: config.response.responseCodes.map(row => ({ ...row, httpStatus: row.httpStatus || null })),
+            scenarios: config.response.scenarios.map(row => ({
+              id: row.id,
+              name: row.name.trim(),
+              httpStatus: Number(row.httpStatus),
+              values: Object.fromEntries(Object.entries(row.values ?? {}).filter(([, value]) => value.trim())),
+            })),
           },
         },
       });
@@ -168,6 +170,53 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
       setNotice(action === "workspaceAdminDelete" ? "Service dihapus." : "Service diduplikasi.");
     } catch (error) { setError((error as Error).message); }
     finally { setBusy(false); }
+  }
+
+  function namedHeaders() {
+    return config.headers.filter(row => row.name.trim()).map(row => ({ id: row.id, name: row.name.trim(), description: row.description.trim() }));
+  }
+  function addHeader() {
+    setConfig({ ...config, headers: [...config.headers, { id: crypto.randomUUID(), name: "", description: "", value: "", required: false, editable: true, sensitive: false }] });
+  }
+  function updateHeader(id: string, patch: Partial<HeaderDraft>) {
+    setConfig({ ...config, headers: config.headers.map(row => row.id === id ? { ...row, ...patch } : row) });
+  }
+  function removeHeader(row: HeaderDraft) {
+    const used = config.response.scenarios.some(scenario => (scenario.values?.[row.id] ?? "").trim());
+    if (used && !window.confirm(`Hapus ${row.name || "parameter"}? Nilai bawaan pada skenario ikut terhapus.`)) return;
+    setConfig({
+      ...config,
+      headers: config.headers.filter(item => item.id !== row.id),
+      response: {
+        ...config.response,
+        scenarios: config.response.scenarios.map(scenario => {
+          const values = { ...(scenario.values ?? {}) };
+          delete values[row.id];
+          return { ...scenario, values };
+        }),
+      },
+    });
+  }
+  function commitScenario() {
+    if (!scenarioEditor) return;
+    const name = scenarioEditor.draft.name.trim();
+    const statusText = scenarioEditor.draft.httpStatus.trim();
+    const status = Number(statusText);
+    if (!name) { setEditorError("Nama skenario wajib diisi."); return; }
+    if (!/^\d{3}$/.test(statusText) || status < 100 || status > 599) { setEditorError("Expected HTTP harus 100–599."); return; }
+    const values = Object.fromEntries(Object.entries(scenarioEditor.draft.values).filter(([, value]) => value.trim()));
+    const next = { id: scenarioEditor.id ?? crypto.randomUUID(), name, httpStatus: status, values };
+    setConfig({
+      ...config,
+      response: {
+        ...config.response,
+        scenarios: scenarioEditor.id
+          ? config.response.scenarios.map(row => row.id === scenarioEditor.id ? { ...row, ...next } : row)
+          : [...config.response.scenarios, next],
+      },
+    });
+    setEditorError("");
+    setScenarioEditor(null);
   }
 
   const categories = [...new Set(services.map(item => item.category).filter(Boolean))];
@@ -195,41 +244,35 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
       {detail && detailConfig && <ApiServiceDocumentation service={{ ...detail, headers: detail.config?.requestHeaders ?? detailConfig.headers, parameters: detailConfig.parameters, body: detailConfig.body, authType: detail.config?.requestHeaders?.some(h => h.source === "bearer") ? "bearer" : detailConfig.auth.type, authHeader: detailConfig.auth.header, authIn: detailConfig.auth.in, scripts: detailConfig.scripts, response: detailConfig.response }} />}
     </AppModal>
 
-    <AppModal open={!!editor} title={editor && editor !== "new" ? "Edit service" : "Service baru"} onClose={() => { if (!busy) setEditor(null); }} busy={busy} size="xl" className="service-editor-modal" footer={<><button type="button" className="secondary-button" disabled={busy} onClick={() => setEditor(null)}>Batal</button><button type="button" className="primary-button" disabled={busy} onClick={() => void save()}>{busy ? "Menyimpan…" : "Simpan"}</button></>}>
+    <AppModal open={!!editor} title={editor && editor !== "new" ? "Edit service" : "Service baru"} onClose={() => { if (!busy && !scenarioEditor) setEditor(null); }} busy={busy} size="xl" className="service-editor-modal" footer={<><button type="button" className="secondary-button" disabled={busy} onClick={() => setEditor(null)}>Batal</button><Button busy={busy} onClick={() => void save()}>Simpan</Button></>}>
       {editorError && <p className="form-error" role="alert">{editorError}</p>}
       <div className="form-grid">
         <label className="form-field"><span>Nama *</span><input required value={info.name} maxLength={120} onChange={event => setInfo({ ...info, name: event.target.value })} /></label>
         <label className="form-field"><span>Kode *</span><input required value={info.code} maxLength={64} onChange={event => setInfo({ ...info, code: event.target.value })} placeholder="balance-inquiry" /></label>
         <label className="form-field"><span>Method *</span><select required aria-label="Method service" value={info.method} onChange={event => setInfo({ ...info, method: event.target.value })}>{["GET", "POST", "PUT", "PATCH", "DELETE"].map(method => <option key={method}>{method}</option>)}</select></label>
         <label className="form-field wide"><span>Endpoint *</span><input required value={info.endpoint} onChange={event => setInfo({ ...info, endpoint: event.target.value })} placeholder="https://host/path/{id}" /></label>
+        <label className="form-field"><span>Kategori</span><input value={info.category} maxLength={80} onChange={event => setInfo({ ...info, category: event.target.value })} /></label>
+        <label className="form-field wide"><span>Deskripsi</span><input value={info.description} maxLength={500} onChange={event => setInfo({ ...info, description: event.target.value })} /></label>
         <label className="check-row compact"><input type="checkbox" checked={info.active} onChange={event => setInfo({ ...info, active: event.target.checked })} /><span>Aktif</span></label>
-
       </div>
       <p className="helper form-footnote">* wajib diisi</p>
-      <div className="tabs service-editor-tabs" role="tablist" aria-label="Konfigurasi service">{(["Params", "Authorization", "Headers", "Body", "Script", "Setting"] as const).map(item => <button key={item} type="button" role="tab" aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item}</button>)}</div>
-      {tab === "Headers" && <FieldTable rows={config.headers} onChange={headers => setConfig({ ...config, headers })} empty="Belum ada header." add={() => setConfig({ ...config, headers: [...config.headers, { name: "", value: "", required: false, editable: true, sensitive: false }] })} render={(row, update, remove) => <>
-        <label className="form-field"><span>Nama header *</span><input required value={row.name} placeholder="X-PARTNER-ID" onChange={event => update({ name: event.target.value })} /></label>
-        {config.auth.type === "bearer" && row.name.trim().toLowerCase() === "authorization"
-          ? <p className="helper">Access token diisi di Request API Workspace.</p>
-          : <label className="form-field"><span>Nilai bawaan</span><input autoComplete="off" type={row.sensitive ? "password" : "text"} value={row.value} placeholder={row.configured ? "Tersimpan" : "Dapat diisi di request"} onChange={event => update({ value: event.target.value })} /></label>}
-        <OptionalFields title="Aturan header">
-          <Check label="Wajib" checked={row.required} onChange={required => update({ required })} />
-          <Check label="Rahasia" checked={row.sensitive} onChange={sensitive => update({ sensitive })} />
-        </OptionalFields>
-        <IconButton action="delete" tone="danger" label="Hapus header" onClick={remove} />
-      </>} />}
-      {tab === "Params" && <FieldTable rows={config.parameters} onChange={parameters => setConfig({ ...config, parameters })} empty="Belum ada parameter." add={() => setConfig({ ...config, parameters: [...config.parameters, { name: "", in: "query", dataType: "string", required: false, defaultValue: "", description: "", editable: true }] })} render={(row, update, remove) => <>
-          <label className="form-field"><span>Nama parameter *</span><input required aria-label="Nama parameter" value={row.name} placeholder="accountNo" onChange={event => update({ name: event.target.value })} /></label>
-          <label className="form-field"><span>Lokasi *</span><select required aria-label="Lokasi parameter" value={row.in} onChange={event => update({ in: event.target.value as "query" | "path" })}><option value="query">Query</option><option value="path">Path</option></select></label>
-        <OptionalFields title="Aturan dan nilai default">
-          <label className="form-field"><span>Tipe</span><select aria-label="Tipe parameter" value={row.dataType} onChange={event => update({ dataType: event.target.value })}><option value="string">string</option><option value="number">number</option><option value="integer">integer</option><option value="boolean">boolean</option></select></label>
-          <label className="form-field"><span>Nilai default</span><input aria-label="Nilai default" value={row.defaultValue} placeholder="Default" onChange={event => update({ defaultValue: event.target.value })} /></label>
-          <label className="form-field"><span>Deskripsi</span><input aria-label="Deskripsi parameter" value={row.description} placeholder="Keterangan" onChange={event => update({ description: event.target.value })} /></label>
-        <Check label="Wajib" checked={row.required} onChange={required => update({ required })} />
-        <Check label="Boleh diubah" checked={row.editable} onChange={editable => update({ editable })} />
-        </OptionalFields>
-        <IconButton action="delete" tone="danger" label="Hapus parameter" onClick={remove} />
-      </>} />}
+      <div className="tabs service-editor-tabs" role="tablist" onKeyDown={navigateTabs} aria-label="Konfigurasi service">{(["Request Header", "Body", "Skenario"] as const).map(item => <button key={item} type="button" role="tab" tabIndex={tab === item ? 0 : -1} aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item}</button>)}</div>
+      {tab === "Request Header" && <div className="service-header-editor">
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Nama parameter</th><th>Deskripsi</th><th>Aksi</th></tr></thead>
+            <tbody>
+              {config.headers.map(row => <tr key={row.id}>
+                <td><input aria-label="Nama parameter" required value={row.name} placeholder="Authorization" onChange={event => updateHeader(row.id, { name: event.target.value })} /></td>
+                <td><input aria-label={`Deskripsi ${row.name || "parameter"}`} value={row.description} placeholder="Opsional" onChange={event => updateHeader(row.id, { description: event.target.value })} /></td>
+                <td><IconButton action="delete" tone="danger" label={`Hapus parameter ${row.name || ""}`} onClick={() => removeHeader(row)} /></td>
+              </tr>)}
+            </tbody>
+          </table>
+          {!config.headers.length && <p className="empty-note">Belum ada request header.</p>}
+        </div>
+        <IconButton action="add" tone="primary" label="Tambah parameter" onClick={addHeader} />
+      </div>}
       {tab === "Body" && <div className="form-grid">
         <label className="form-field"><span>Jenis</span><select aria-label="Jenis body" value={config.body.mode} onChange={event => setConfig({ ...config, body: { ...config.body, mode: event.target.value } })}><option value="none">Tidak ada</option><option value="json">JSON</option><option value="raw">Raw</option></select></label>
         {config.body.mode !== "none" && <OptionalFields title="Template dan aturan body">
@@ -238,78 +281,14 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
         <label className="form-field"><span>Field identitas</span><input value={config.body.readOnlyFields} placeholder="partnerServiceId, additionalInfo.clientid" onChange={event => setConfig({ ...config, body: { ...config.body, readOnlyFields: event.target.value } })} /><small className="helper">Penanda saja. Di API Workspace nilainya tetap bisa diubah dan ikut terkirim.</small></label>
         </OptionalFields>}
       </div>}
-      {tab === "Authorization" && <div className="form-grid">
-        <label className="form-field"><span>Jenis</span><select aria-label="Jenis autentikasi" value={config.auth.type} onChange={event => setConfig({ ...config, auth: { ...config.auth, type: event.target.value } })}><option value="none">No Auth</option><option value="basic">Basic</option><option value="bearer">Bearer</option><option value="apikey">API Key</option><option value="custom">Custom header</option></select></label>
-        {config.auth.type === "basic" && <><label className="form-field"><span>Username</span><input value={config.auth.username} onChange={event => setConfig({ ...config, auth: { ...config.auth, username: event.target.value } })} /></label><label className="form-field"><span>Password{info.active && !config.auth.passwordConfigured ? " *" : ""}</span><input type="password" required={info.active && !config.auth.passwordConfigured} autoComplete="off" value={config.auth.password} placeholder={config.auth.passwordConfigured ? "Tersimpan" : ""} onChange={event => setConfig({ ...config, auth: { ...config.auth, password: event.target.value } })} /></label></>}
-        {config.auth.type === "bearer"}
-        {config.auth.type === "apikey" && <label className="form-field"><span>API key{info.active && !config.auth.tokenConfigured ? " *" : ""}</span><input type="password" required={info.active && !config.auth.tokenConfigured} autoComplete="off" value={config.auth.token} placeholder={config.auth.tokenConfigured ? "Tersimpan" : ""} onChange={event => setConfig({ ...config, auth: { ...config.auth, token: event.target.value } })} /></label>}
-        {config.auth.type === "apikey" && <><label className="form-field"><span>Nama</span><input value={config.auth.header} onChange={event => setConfig({ ...config, auth: { ...config.auth, header: event.target.value } })} /></label><label className="form-field"><span>Lokasi</span><select aria-label="Lokasi API key" value={config.auth.in} onChange={event => setConfig({ ...config, auth: { ...config.auth, in: event.target.value as "header" | "query" } })}><option value="header">Header</option><option value="query">Query</option></select></label></>}
-        {config.auth.type === "custom" && <div className="wide"><FieldTable rows={config.auth.headers} onChange={headers => setConfig({ ...config, auth: { ...config.auth, headers } })} empty="Belum ada header auth." add={() => setConfig({ ...config, auth: { ...config.auth, headers: [...config.auth.headers, { name: "", value: "" }] } })} render={(row, update, remove) => <>
-          <input aria-label="Nama header auth" value={row.name} placeholder="X-SIGNATURE" onChange={event => update({ name: event.target.value })} />
-          <input aria-label="Nilai header auth" type="password" autoComplete="off" value={row.value} placeholder={row.configured ? "Tersimpan" : ""} onChange={event => update({ value: event.target.value })} />
-          <IconButton action="delete" tone="danger" label="Hapus header auth" onClick={remove} />
-        </>} /></div>}
-      </div>}
-      {tab === "Script" && <ServiceScriptEditor
-        key={editor && editor !== "new" ? editor.id : "new"}
-        before={config.preRequest}
-        after={config.testScript}
-        rows={config.scripts}
-        active={info.active}
-        onBefore={text => {
-          const scripts = deriveBeforeScripts(text, config.scripts, info.endpoint);
-          const readOnly = [...new Set([...config.body.readOnlyFields.split(",").map(item => item.trim()).filter(Boolean), ...bodyPathsFromScript(text)])];
-          setConfig({ ...config, preRequest: text, scripts, body: { ...config.body, readOnlyFields: readOnly.join(", ") } });
-        }}
-        onAfter={text => {
-          const found = assertionsFromTestScript(text);
-          setConfig({
-            ...config,
-            testScript: text,
-            response: {
-              ...config.response,
-              expectedHttpStatus: found.expectedHttpStatus || config.response.expectedHttpStatus,
-              expectedResponseCode: found.expectedResponseCode || config.response.expectedResponseCode,
-            },
-          });
-        }}
-        onSecret={(fn, header, secret) => setConfig({ ...config, scripts: config.scripts.map(row => row.fn === fn && row.header === header ? { ...row, secret } : row) })}
-      />}
-      {tab === "Setting" && <div className="form-grid">
-        <ScenarioEditor rows={config.response.scenarios} onChange={scenarios => setConfig({ ...config, response: { ...config.response, scenarios } })} />
-        <OptionalFields title="Informasi tambahan">
-        <label className="form-field"><span>Kategori</span><input value={info.category} maxLength={80} onChange={event => setInfo({ ...info, category: event.target.value })} /></label>
-        <label className="form-field wide"><span>Deskripsi</span><input value={info.description} maxLength={500} onChange={event => setInfo({ ...info, description: event.target.value })} /></label>
-        </OptionalFields>
-        <OptionalFields title="Kontrak response service">
-        <label className="form-field"><span>Expected HTTP</span><input inputMode="numeric" value={config.response.expectedHttpStatus} onChange={event => setConfig({ ...config, response: { ...config.response, expectedHttpStatus: event.target.value } })} /></label>
-        <label className="form-field"><span>Expected response code</span><input value={config.response.expectedResponseCode} placeholder="2000000" onChange={event => setConfig({ ...config, response: { ...config.response, expectedResponseCode: event.target.value } })} /></label>
-        <label className="form-field wide"><span>Field wajib</span><input value={config.response.requiredFields} placeholder="responseCode, responseMessage" onChange={event => setConfig({ ...config, response: { ...config.response, requiredFields: event.target.value } })} /></label>
-        <label className="form-field wide"><span>Schema</span><textarea className="json-editor" spellCheck={false} value={config.response.schema} onChange={event => setConfig({ ...config, response: { ...config.response, schema: event.target.value } })} /></label>
-        <div className="wide service-response-codes">
-          <div className="section-header"><div><h3>Daftar response code</h3><p>Code dan message yang tercantum pada spec service.</p></div></div>
-          <FieldTable rows={config.response.responseCodes} onChange={responseCodes => setConfig({ ...config, response: { ...config.response, responseCodes } })} empty="Belum ada daftar response code." add={() => setConfig({ ...config, response: { ...config.response, responseCodes: [...config.response.responseCodes, { httpStatus: "", code: "", message: "", description: "" }] } })} render={(row, update, remove) => <>
-            <label className="form-field"><span>Response code *</span><input required aria-label="Business response code" maxLength={32} value={row.code} placeholder="2000100" onChange={event => update({ code: event.target.value })} /></label>
-            <label className="form-field"><span>Response message *</span><input required aria-label="Response message" maxLength={150} value={row.message} placeholder="Request processed successfully" onChange={event => update({ message: event.target.value })} /></label>
-            <OptionalFields><label className="form-field"><span>HTTP</span><input aria-label="HTTP response code" inputMode="numeric" maxLength={3} value={row.httpStatus} placeholder="HTTP" onChange={event => update({ httpStatus: event.target.value })} /></label><label className="form-field"><span>Deskripsi</span><input aria-label="Deskripsi response code" maxLength={300} value={row.description} placeholder="Keterangan singkat" onChange={event => update({ description: event.target.value })} /></label></OptionalFields>
-            <IconButton action="delete" tone="danger" label="Hapus response code" onClick={remove} />
-          </>} />
-        </div>
-        </OptionalFields>
+      {tab === "Skenario" && <div className="service-scenario-editor">
+        <ScenarioTable rows={config.response.scenarios} onEdit={row => setScenarioEditor({ id: row.id, draft: scenarioDraftFrom(row, namedHeaders()) })} onDelete={row => setConfig({ ...config, response: { ...config.response, scenarios: config.response.scenarios.filter(item => item.id !== row.id) } })} />
+        <IconButton action="add" tone="primary" label="Tambah skenario" onClick={() => { if (config.headers.some(row => !row.name.trim())) { setEditorError("Isi nama parameter header sebelum menambah skenario."); return; } setEditorError(""); setScenarioEditor({ id: null, draft: emptyScenarioDraft(namedHeaders()) }); }} />
       </div>}
     </AppModal>
+    <AppModal open={!!scenarioEditor} layer="nested" labelledBy="scenario-form-title" title={scenarioEditor?.id ? "Edit skenario" : "Tambah skenario"} onClose={() => setScenarioEditor(null)} size="lg" className="scenario-editor-modal" footer={<><button type="button" className="secondary-button" onClick={() => setScenarioEditor(null)}>Batal</button><button type="button" className="primary-button" onClick={commitScenario}>Simpan</button></>}>
+      {scenarioEditor && <ScenarioForm headers={namedHeaders()} value={scenarioEditor.draft} onChange={draft => setScenarioEditor({ ...scenarioEditor, draft })} />}
+    </AppModal>
     <ApiServiceImportModal open={importOpen} api={api} onClose={() => setImportOpen(false)} onImported={load} />
-  </div>;
-}
-
-function Check({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled?: boolean; onChange: (value: boolean) => void }) {
-  return <label className="check-row compact"><input type="checkbox" disabled={disabled} checked={checked} onChange={event => onChange(event.target.checked)} /><span>{label}</span></label>;
-}
-
-function FieldTable<T>({ rows, onChange, empty, add, render }: { rows: T[]; onChange: (rows: T[]) => void; empty: string; add: () => void; render: (row: T, update: (patch: Partial<T>) => void, remove: () => void) => ReactNode }) {
-  return <div className="service-fields">
-    {rows.map((row, index) => <div key={index} className="service-field-row">{render(row, patch => onChange(rows.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item)), () => onChange(rows.filter((_item, itemIndex) => itemIndex !== index)))}</div>)}
-    {!rows.length && <p className="empty-note compact">{empty}</p>}
-    <button type="button" className="text-button" onClick={add}>Tambah</button>
   </div>;
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { navigateTabs } from "./tabs";
 import dynamic from "next/dynamic";
 import type { Scenario } from "./service-scenarios";
 import { useState, type ReactNode } from "react";
@@ -186,8 +187,8 @@ export default function ApiServiceDocumentation({ service, onTryScenario, showSw
       <div className="service-doc-endpoint"><span>Endpoint</span><code>{service.endpoint || "Endpoint belum diisi"}</code></div>
     </div>
 
-    <div className="tabs service-doc-tabs" role="tablist" aria-label="Dokumentasi API Service">
-      {tabs.map(item => <button key={item} type="button" role="tab" aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item}</button>)}
+    <div className="tabs service-doc-tabs" role="tablist" onKeyDown={navigateTabs} aria-label="Dokumentasi API Service">
+      {tabs.map(item => <button key={item} type="button" role="tab" tabIndex={tab === item ? 0 : -1} aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item}</button>)}
     </div>
 
     {tab === "Swagger UI" && <SwaggerOperation service={service} />}
@@ -234,7 +235,7 @@ export default function ApiServiceDocumentation({ service, onTryScenario, showSw
           {names(service.response.requiredFields).map(field => <span className="status-badge" key={field}>{field} wajib ada</span>)}
         </div>
       </section>
-      {!!service.response.scenarios?.length && <section className="service-doc-card"><h3>Skenario pengujian</h3><div className="scenario-cards">{service.response.scenarios.map(row => <article key={row.id} className="scenario-card"><header><strong>{row.name}</strong><span className={`status-badge ${row.kind === "negative" ? "failed" : "passed"}`}>{row.kind === "negative" ? "Negatif" : "Positif"}</span><span className="cell-caption">HTTP {row.httpStatus}</span></header><p>{row.description}</p><p className="helper">Response code {row.code || "—"} · {row.message || "—"}</p>{service.active && onTryScenario && <button type="button" className="text-button" onClick={() => onTryScenario(row.id)}>Gunakan skenario</button>}</article>)}</div></section>}
+      {!!service.response.scenarios?.length && <section className="service-doc-card"><h3>Skenario pengujian</h3><div className="scenario-cards">{service.response.scenarios.map(row => <article key={row.id} className="scenario-card"><header><strong>{row.name}</strong><span className="cell-caption">Expected HTTP {row.httpStatus}</span></header>{row.description ? <p>{row.description}</p> : null}{service.active && onTryScenario && <button type="button" className="text-button" onClick={() => onTryScenario(row.id)}>Gunakan skenario</button>}</article>)}</div></section>}
       {!!responseFields.length && <DocTable title="Response body" headers={["Field", "Tipe", "Wajib", "Deskripsi", "Contoh"]} rows={responseFields.map(field => [<code key="field">{field.path}</code>, field.type, field.required ? "Ya" : "Tidak", field.description || "—", field.example])} />}
       {!!responseCodes.length && <DocTable title="Daftar response code" headers={["HTTP", "Response code", "Message", "Keterangan"]} rows={responseCodes.map(item => [item.httpStatus || "—", <code key="code">{item.code}</code>, item.message, item.description || "—"])} />}
       {!responseFields.length && !responseCodes.length && <p className="empty-note compact">Schema dan daftar response code belum dikonfigurasi.</p>}

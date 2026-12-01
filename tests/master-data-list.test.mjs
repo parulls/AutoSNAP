@@ -49,7 +49,7 @@ test("Master Data FE uses listMasterData, IconButton, and provider detail", () =
 
 test("Dev Site Client exposes positive and negative testing only", () => {
   assert.match(testing, /Positif/);
-  assert.match(testing, /Negatif - token tidak valid/);
+  assert.match(testing, /<option value="invalid_access_token">Negatif - Access Token tidak valid<\/option>/);
   assert.match(testing, /invalid_access_token/);
   assert.doesNotMatch(testing, /Lainnya \(custom\)/);
   assert.doesNotMatch(testing, /customOverride/);

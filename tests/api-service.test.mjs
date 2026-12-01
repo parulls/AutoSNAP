@@ -17,6 +17,7 @@ const { ApiWorkspace } = require(join(root, "backend", "dist", "api-workspace.js
 const { DatabaseService } = require(join(root, "backend", "dist", "database.service.js"));
 const { encrypt } = require(join(root, "backend", "dist", "security.js"));
 const { classifyApiTransportError } = require(join(root, "backend", "dist", "api-transport-error.js"));
+const { scenarioHttpChecks } = require(join(root, "backend", "dist", "api-workspace-core.js"));
 
 const crypto = { encrypt, decrypt: (value) => value };
 
@@ -215,7 +216,7 @@ test("assigned services stay visible for documentation while execution remains d
       if (String(url).endsWith("/slow")) { const error = new Error("timed out"); error.name = "TimeoutError"; throw error; }
       const key = init.headers.get("authorization");
       assert.equal(key, `Bearer ${expectedKey}`);
-      return Response.json({ responseCode: "2000000", responseMessage: "OK" }, { headers: { "x-echo": key } });
+      return Response.json({ responseCode: "2000000", responseMessage: "OK", accessToken: "response-fixture-secret" }, { headers: [["x-echo", key], ["set-cookie", "session=fixture-one"], ["set-cookie", "test=fixture-two"]] });
     };
     let expectedKey = "secret-token";
     const workspace = new ApiWorkspace(db, http);
@@ -248,7 +249,10 @@ test("assigned services stay visible for documentation while execution remains d
     assert.equal(sent.responseCode, "2000000");
     assert.equal(sent.validation, "passed");
     assert.equal(sent.status, "COMPLETED");
-    assert.doesNotMatch(JSON.stringify(sent.headers), /secret-token/);
+    assert.doesNotMatch(JSON.stringify(sent), /secret-token|response-fixture-secret|fixture-one|fixture-two/);
+    assert.equal(JSON.parse(sent.body).responseCode, "2000000");
+    assert.equal(JSON.parse(sent.body).accessToken, "[REDACTED]");
+    assert.deepEqual(sent.headerRows.filter(row => row.key === "set-cookie").map(row => row.value), ["[REDACTED]", "[REDACTED]"]);
     await assert.rejects(() => workspace.run("workspaceExecute", { serviceId: saved.id }, userB), (error) => error.status === 403);
     const scenario = { id: "inactive-account", kind: "negative", name: "Account inactive", description: "Gunakan rekening yang telah ditutup.", httpStatus: 403, code: "403xx05", message: "Account Inactive" };
     await workspace.run("workspaceAdminSave", { id: saved.id, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/negative", config: { headers: [{ name: "Authorization", sensitive: true, required: true }], response: { scenarios: [scenario, { ...scenario, id: "wrong-message", message: "Invalid Account" }, { ...scenario, id: "wrong-code", code: "403xx06" }, { ...scenario, id: "http-only", code: "", message: "" }], expectedHttpStatus: 200, requiredFields: ["balance"] } } }, admin);
@@ -262,7 +266,8 @@ test("assigned services stay visible for documentation while execution remains d
     assert.deepEqual(run.request_json.context.scenario, scenario);
     for (const id of ["wrong-message", "wrong-code", "http-only"]) {
       const result = await workspace.run("workspaceExecute", { serviceId: saved.id, scenarioId: id }, userA);
-      assert.equal(result.validation, id === "http-only" ? "passed" : "failed");
+      assert.equal(result.validation, "passed");
+      assert.equal(result.status, "PASSED");
     }
     await workspace.run("workspaceAdminSave", { id: saved.id, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/slow", active: false, config: { headers: [{ name: "Authorization", sensitive: true, required: true }] } }, admin);
     await assert.rejects(() => workspace.run("workspaceExecute", { serviceId: saved.id }, userA), (error) => /tidak aktif/.test(error.error));
@@ -273,10 +278,10 @@ test("assigned services stay visible for documentation while execution remains d
     await workspace.run("workspaceAdminSave", { id: saved.id, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/balance", active: true, config: { headers: [{ name: "Authorization", sensitive: true, required: true }] } }, admin);
     await assert.rejects(() => workspace.run("workspaceExecute", { serviceId: saved.id }, userA), (error) => error.status === 403);
     await replaceServiceGrants(db, userA.id, [saved.id], admin.id);
-    const timed = await workspace.run("workspaceExecute", { serviceId: saved.id }, userA);
+    const timed = await workspace.run("workspaceExecute", { serviceId: saved.id, scenarioId: "inactive-account" }, userA);
     assert.equal(timed.httpStatus, 200);
     await workspace.run("workspaceAdminSave", { id: saved.id, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/slow", active: true, config: { headers: [{ name: "Authorization", sensitive: true, required: true }] } }, admin);
-    const timeout = await workspace.run("workspaceExecute", { serviceId: saved.id }, userA);
+    const timeout = await workspace.run("workspaceExecute", { serviceId: saved.id, scenarioId: "inactive-account" }, userA);
     assert.equal(timeout.ok, false);
     assert.match(timeout.statusText, /Batas waktu/);
     assert.equal(timeout.transportError.code, "REQUEST_TIMEOUT");
@@ -439,4 +444,43 @@ test("an edited body is sent three times, including identity fields and an empty
   } finally {
     await db.onModuleDestroy();
   }
+});
+
+test("scenario defaults and explicit clears stay on that request", () => {
+  const partner = "11111111-1111-4111-8111-111111111111";
+  const auth = "22222222-2222-4222-8222-222222222222";
+  const raw = {
+    code: "scenario-headers",
+    name: "Scenario Headers",
+    method: "POST",
+    endpoint: "https://bank.example/v1/test",
+    config: {
+      headers: [{ id: partner, name: "X-PARTNER-ID", value: "partner-fixed" }, { id: auth, name: "Authorization", value: "Bearer stored" }],
+      parameters: [{ name: "accountNo", in: "query", dataType: "string", required: false, defaultValue: "1" }],
+      scripts: [{ fn: "timestamp", header: "X-TIMESTAMP" }],
+      auth: { type: "basic", username: "kept", password: "secret" },
+      response: { scenarios: [{ id: "missing-auth", name: "Missing Authorization", httpStatus: 401, values: { [partner]: "partner-fixed" } }], expectedResponseCode: "2000000" },
+    },
+  };
+  const first = service.normalizeServiceDraft(raw);
+  const sealed = service.sealServiceConfig(first.config, raw, crypto);
+  const again = service.normalizeServiceDraft({ ...raw, config: { headers: [{ id: partner, name: "X-PARTNER-ID", description: "Mitra" }, { id: auth, name: "Authorization", description: "" }], body: first.config.body, response: { scenarios: raw.config.response.scenarios } } }, sealed);
+  assert.equal(again.config.parameters[0].name, "accountNo");
+  assert.equal(again.config.scripts[0].fn, "timestamp");
+  assert.equal(again.config.auth.type, "basic");
+  assert.equal(again.config.response.expectedResponseCode, "2000000");
+  assert.throws(() => service.normalizeServiceDraft({ code: "dup", name: "Dup", method: "GET", endpoint: "https://bank.example/x", config: { headers: [{ name: "Authorization" }, { name: "authorization" }] } }), error => /dobel/.test(error.error));
+  const scenario = sealed.response.scenarios[0];
+  const cleared = service.buildManagedRequest(raw.endpoint, raw.method, sealed, { scenario, headerOverrides: { [auth]: "" } }, crypto);
+  assert.equal(cleared.headers.get("authorization"), null);
+  assert.equal(cleared.headers.get("x-partner-id"), "partner-fixed");
+  assert.match(cleared.headers.get("x-timestamp"), /\+07:00$/);
+  const untouched = service.buildManagedRequest(raw.endpoint, raw.method, sealed, { scenario }, crypto);
+  assert.equal(untouched.headers.get("authorization"), null);
+  const replaced = service.buildManagedRequest(raw.endpoint, raw.method, sealed, { scenario, headerOverrides: { [auth]: "Bearer typed" } }, crypto);
+  assert.equal(replaced.headers.get("authorization"), "Bearer typed");
+  assert.equal(scenarioHttpChecks(200, 200, null)[0].status, "passed");
+  assert.equal(scenarioHttpChecks(401, 401, null)[0].status, "passed");
+  assert.equal(scenarioHttpChecks(401, 200, null)[0].status, "failed");
+  assert.equal(scenarioHttpChecks(500, null, "connect timeout")[0].name, "Koneksi");
 });

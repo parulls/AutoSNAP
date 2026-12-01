@@ -11,22 +11,14 @@ import IconButton from "./icon-button";
 import { HistoryPager } from "./testing-shared";
 import { moduleForRun, type WorkspaceFocus } from "./workspace-focus";
 import ModalBackButton from "./modal-back";
-import UiIcon from "./ui-icon";
+import UiIcon, { type UiIconName } from "./ui-icon";
 
-type Target =
-  | "Dev Site Client"
-  | "Client Simulator"
-  | "API Workspace"
-  | "Master Data"
-  | "User Management";
-
-type MetricCard = {
-  label: string;
-  value: number;
-  target?: Target;
-  status?: string;
-  filterStatus?: string;
-};
+type Target = WorkspaceFocus["page"];
+const modulePrivilege = {
+  "Dev Site Client": "dev_site",
+  "Client Simulator": "client_simulator",
+  "API Workspace": "api_workspace",
+} as const;
 
 function statusClass(status: string) {
   const key = status.toLowerCase();
@@ -56,6 +48,7 @@ export default function Dashboard({
   const [mode, setMode] = useState("all");
   const [filters, setFilters] = useState<HistoryFilters>({ scope: isAdmin ? "all" : "mine" });
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState("");
   const [detail, setDetail] = useState<Run | null>(null);
 
   const history = useHistory(api, range, mode, "", offset, 15, state.runs, filters);
@@ -66,9 +59,12 @@ export default function Dashboard({
   async function refreshDashboard() {
     if (refreshing) return;
     setRefreshing(true);
+    setRefreshError("");
     try {
       await reload?.();
       history.refresh();
+    } catch (error) {
+      setRefreshError((error as Error).message);
     } finally {
       setRefreshing(false);
     }
@@ -85,21 +81,23 @@ export default function Dashboard({
       ? (run.request.context as Record<string, unknown>)
       : {};
 
-  const cards: MetricCard[] = [
-    { label: "Dev Site diuji", value: dev, target: "Dev Site Client" },
-    { label: "Simulator diuji", value: simulator, target: "Client Simulator" },
-    ...(can(state.user, "api_workspace") ? [{ label: "API Workspace", value: workspace, target: "API Workspace" as const }] : []),
-    { label: "PASSED", value: passed, status: "passed", filterStatus: "PASSED" },
-    { label: "FAILED", value: failed, status: "failed", filterStatus: "FAILED" },
-    { label: "COMPLETED", value: completed, status: "completed", filterStatus: "COMPLETED" },
-    { label: "AUTOMATION / VALIDATION ERROR", value: errors, status: "automation_error", filterStatus: "ERROR" },
-    { label: "CANCELLED", value: cancelled, status: "cancelled", filterStatus: "CANCELLED" },
-    { label: "RUNNING", value: running, status: "running", filterStatus: "RUNNING" },
+  const modules: { label: string; icon: UiIconName; value: number; target: Target }[] = [
+    { label: "Dev Site diuji", icon: "testing", value: dev, target: "Dev Site Client" },
+    { label: "Simulator diuji", icon: "simulator", value: simulator, target: "Client Simulator" },
+  ];
+  if (can(state.user, "api_workspace")) modules.push({ label: "API Workspace", icon: "workspace", value: workspace, target: "API Workspace" });
+  const statuses: { label: string; icon: UiIconName; value: number; status: string; filterStatus: string }[] = [
+    { label: "PASSED", icon: "check", value: passed, status: "passed", filterStatus: "PASSED" },
+    { label: "FAILED", icon: "close", value: failed, status: "failed", filterStatus: "FAILED" },
+    { label: "COMPLETED", icon: "check", value: completed, status: "completed", filterStatus: "COMPLETED" },
+    { label: "Error eksekusi / validasi", icon: "alert", value: errors, status: "automation_error", filterStatus: "ERROR" },
+    { label: "CANCELLED", icon: "ban", value: cancelled, status: "cancelled", filterStatus: "CANCELLED" },
+    { label: "RUNNING", icon: "clock", value: running, status: "running", filterStatus: "RUNNING" },
   ];
 
   const carry = useCallback((page: Target, run?: Run): WorkspaceFocus => ({
     token: Date.now(),
-    page: page as WorkspaceFocus["page"],
+    page,
     range,
     filters: run ? { ...filters, status: run.status } : filters,
     runId: run?.id,
@@ -151,38 +149,32 @@ export default function Dashboard({
         />
       </div>
 
-      {history.error && (
+      {(refreshError || history.error) && (
         <p role="alert" className="field-error">
-          {history.error}
+          {refreshError || history.error}
         </p>
       )}
 
-      <section className="dashboard-grid">
-        {cards.map((card) => {
-          const active = card.filterStatus != null && filters.status === card.filterStatus;
-          const content = (
-            <>
-              <span className={card.status ? `metric-label ${statusClass(card.status)}` : undefined}>{card.label}</span>
-              <strong>{card.value}</strong>
-            </>
-          );
-
-          return (
-            <button
-              key={card.label}
-              type="button"
-              className={`card metric-card${active ? " is-active" : ""}`}
-              aria-pressed={card.filterStatus ? active : undefined}
-              title={card.target ? `Buka ${card.target} dengan tanggal dan status ini` : `Filter status ${card.filterStatus}`}
-              onClick={() => {
-                if (card.target && card.target !== "Master Data" && card.target !== "User Management") openModule(carry(card.target));
-                else if (card.filterStatus) applyStatusFilter(card.filterStatus);
-              }}
-            >
-              {content}
-            </button>
-          );
+      <section className="dashboard-grid" aria-label="Pengujian per modul">
+        {modules.map(card => {
+          const target = card.target;
+          const enabled = can(state.user, modulePrivilege[target]);
+          const content = <>
+            <span className="metric-icon"><UiIcon name={card.icon} size={20} /></span>
+            <span className="metric-description">{card.label}<strong>{history.summaryReady ? card.value : "—"}</strong></span>
+            {enabled && <UiIcon name="arrow" className="metric-link" />}
+          </>;
+          return enabled
+            ? <button key={target} type="button" className="card metric-card" title={`Buka ${target}`} onClick={() => openModule(carry(target))}>{content}</button>
+            : <div key={target} className="card metric-card">{content}</div>;
         })}
+      </section>
+      <section className="status-filters" aria-label="Filter berdasarkan hasil pengujian">
+        {statuses.map(card =>
+          <button key={card.label} type="button" className={`status-filter ${card.status}`}
+            aria-pressed={filters.status === card.filterStatus} onClick={() => applyStatusFilter(card.filterStatus)}>
+            <span><UiIcon name={card.icon} size={15} />{card.label}</span><strong>{history.summaryReady ? card.value : "—"}</strong>
+          </button>)}
       </section>
 
       {isAdmin && filters.scope !== "mine" && history.byOperator.length > 0 && (
@@ -193,7 +185,7 @@ export default function Dashboard({
               <p>Jumlah pengujian pada filter dan periode terpilih.</p>
             </div>
           </div>
-          <div className="table-wrap">
+          <div className="table-wrap" tabIndex={0} role="region" aria-label="Ringkasan per pengguna">
             <table className="operator-summary">
               <thead>
                 <tr>
@@ -244,7 +236,7 @@ export default function Dashboard({
           </div>
         </div>
 
-        <div className="table-wrap">
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="History Testing Dashboard">
           <table>
             <thead>
               <tr>
@@ -282,7 +274,7 @@ export default function Dashboard({
                     <td>
                       <div className="inline-actions">
                         <IconButton action="detail" label={`Detail ${String(context.service || run.notes || "pengujian")}`} onClick={() => setDetail(run)} />
-                        <IconButton action="link" label="Buka di modul" onClick={() => openModule(carry(moduleForRun(run.mode), run))} />
+                        {can(state.user, modulePrivilege[moduleForRun(run.mode)]) && <IconButton action="link" label="Buka di modul" onClick={() => openModule(carry(moduleForRun(run.mode), run))} />}
                       </div>
                     </td>
                   </tr>
@@ -301,7 +293,7 @@ export default function Dashboard({
         <HistoryPager offset={offset} pageSize={15} total={history.total} loading={history.loading || refreshing} onOffset={setOffset} />
       </section>
       {running > 0 && <p className="helper">Ada pengujian yang masih berjalan. Angka di halaman ini diperbarui sendiri setiap beberapa detik.</p>}
-      {detail && <RunDetail run={detail} onClose={() => setDetail(null)} onOpen={() => { const next = carry(moduleForRun(detail.mode), detail); setDetail(null); openModule(next); }} />}
+      {detail && <RunDetail run={detail} onClose={() => setDetail(null)} onOpen={can(state.user, modulePrivilege[moduleForRun(detail.mode)]) ? () => { const next = carry(moduleForRun(detail.mode), detail); setDetail(null); openModule(next); } : undefined} />}
     </div>
   );
 }
@@ -311,7 +303,7 @@ function pretty(value: unknown) {
   try { return JSON.stringify(value, null, 2); } catch { return String(value); }
 }
 
-function RunDetail({ run, onClose, onOpen }: { run: Run; onClose: () => void; onOpen: () => void }) {
+function RunDetail({ run, onClose, onOpen }: { run: Run; onClose: () => void; onOpen?: () => void }) {
   const request = run.request && typeof run.request === "object" && !Array.isArray(run.request) ? run.request as Record<string, unknown> : {};
   const context = request.context && typeof request.context === "object" && !Array.isArray(request.context) ? request.context as Record<string, unknown> : {};
   const evidence = run.mode === "api_workspace"
@@ -338,7 +330,7 @@ function RunDetail({ run, onClose, onOpen }: { run: Run; onClose: () => void; on
         <pre className="snippet-code">{pretty(run.response)}</pre>
       </div>
       <div className="modal-footer">
-        <button type="button" className="secondary-button" onClick={onOpen}>Buka di modul</button>
+        {onOpen && <button type="button" className="secondary-button" onClick={onOpen}>Buka di modul</button>}
         <button type="button" className="primary-button" onClick={onClose}>Tutup</button>
       </div>
     </div>

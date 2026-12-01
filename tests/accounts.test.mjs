@@ -60,3 +60,24 @@ test("signup verifies one-use CAPTCHA; pending accounts and petugas cannot manag
     assert.equal((await invoke("register",{username:"expired",password:"long-password-123",...expired})).status,400);
   }finally{globalThis.fetch=savedFetch;await db.onModuleDestroy();}
 });
+
+test("role creation admits only the last free slot and still permits edits at the limit", async () => {
+  const { saveRole, listRoles } = require("../backend/dist/roles.js");
+  process.env.NODE_ENV = "test";
+  process.env.AUTOSNAP_TEST_PGLITE = "memory://";
+  const db = new DatabaseService();
+  await db.onModuleInit();
+  try {
+    const actor = { id: "qa-admin", role: "admin" };
+    const create = name => saveRole(db, { name, privileges: ["dashboard"] }, actor);
+    const first = await create("Auditor");
+    const attempts = await Promise.allSettled([create("Reviewer"), create("Supervisor")]);
+    assert.equal(attempts.filter(item => item.status === "fulfilled").length, 1);
+    assert.equal(attempts.find(item => item.status === "rejected").reason.status, 409);
+    assert.equal((await listRoles(db)).length, 5);
+    const updated = await saveRole(db, { id: first.id, name: "Audit QA", privileges: ["dashboard"] }, actor);
+    assert.equal(updated.name, "Audit QA");
+  } finally {
+    await db.onModuleDestroy();
+  }
+});

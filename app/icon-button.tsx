@@ -16,7 +16,9 @@ export type IconAction =
   | "preview"
   | "enable"
   | "disable"
-  | "password";
+  | "password"
+  | "check"
+  | "copy";
 
 const labels: Record<IconAction, string> = {
   add: "Tambah",
@@ -32,6 +34,8 @@ const labels: Record<IconAction, string> = {
   enable: "Aktifkan",
   disable: "Nonaktifkan",
   password: "Ganti password",
+  copy: "Salin",
+  check: "Tersalin",
 };
 
 const icons: Record<IconAction, Parameters<typeof UiIcon>[0]["name"]> = {
@@ -48,6 +52,8 @@ const icons: Record<IconAction, Parameters<typeof UiIcon>[0]["name"]> = {
   enable: "power",
   disable: "ban",
   password: "key",
+  copy: "copy",
+  check: "check",
 };
 
 type Props = ButtonHTMLAttributes<HTMLButtonElement> & {

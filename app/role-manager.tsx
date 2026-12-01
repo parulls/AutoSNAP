@@ -1,5 +1,6 @@
 "use client";
 
+import Button from "./button";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import type { Api } from "./model";
 import { privilegeOptions } from "./privileges";
@@ -143,6 +144,7 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
     finally { setBusy(false); }
   }
 
+  const atRoleLimit = roles.length >= 5;
   const locked = editing && editing !== "new" && editing.id === "admin";
   const filtered = roles.filter(role => {
     const text = `${role.name} ${role.description ?? ""}`.toLowerCase();
@@ -158,6 +160,7 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
 
   return <>
     {error && !editing && <p className="form-error" role="alert">{error}</p>}
+    {isAdmin && atRoleLimit && <p className="helper">Batas lima peran tercapai. Anda masih dapat mengedit peran yang ada.</p>}
     <DataTable
       columns={["PERAN", "MENU", "SERVICE", "AKSI"]}
       busy={loading || refreshing}
@@ -187,7 +190,7 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
         <PageSizeSelect pageSize={pageSize} busy={loading || refreshing} onPageSizeChange={size => { setPage(1); setPageSize(size); }} />
         <div className="toolbar-actions">
           <IconButton action="refresh" disabled={refreshing || loading || busy} onClick={() => void refresh()} title={refreshing ? "Memuat..." : "Refresh"} aria-label={refreshing ? "Memuat" : "Refresh"} />
-          {isAdmin && <IconButton action="add" tone="primary" disabled={busy || refreshing} label="Tambah peran" title="Tambah peran" aria-label="Tambah peran" onClick={() => open("new")} />}
+          {isAdmin && <IconButton action="add" tone="primary" disabled={busy || refreshing || loading || atRoleLimit} label="Tambah peran" title={atRoleLimit ? "Maksimal lima peran" : "Tambah peran"} aria-label="Tambah peran" onClick={() => open("new")} />}
         </div>
       </div>}
     >
@@ -224,7 +227,7 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
         </fieldset>
         <p className="helper form-footnote">* wajib diisi</p>
       </div>
-      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={() => setEditing(null)}>Batal</button><button className="primary-button" disabled={busy}>{busy ? "Menyimpan..." : "Simpan"}</button></div>
+      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={() => setEditing(null)}>Batal</button><Button type="submit" busy={busy}>Simpan</Button></div>
     </form></div>}
 
     {pending && <div className="modal-backdrop confirm"><div className="card edit-modal modal-md" role="dialog" aria-modal="true"><div className="modal-header"><ModalBackButton onClick={() => setPending(null)} /><div><h2>Konfirmasi Hapus</h2><p>{pending.name}</p></div><button type="button" className="close-button" aria-label="Tutup" onClick={() => setPending(null)}><UiIcon name="close" /></button></div><div className="modal-body"><p>Hapus peran {pending.name}?</p></div><div className="modal-footer"><button type="button" className="secondary-button" onClick={() => setPending(null)}>Batal</button><button type="button" className="danger-button" disabled={busy} onClick={() => void remove(pending)}>Konfirmasi</button></div></div></div>}

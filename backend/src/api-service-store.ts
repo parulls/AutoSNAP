@@ -6,7 +6,7 @@ import { decrypt, encrypt } from "./security";
 import { normalizeRole, normalizedPrivileges } from "./privileges";
 import { writeAudit } from "./audit-log";
 import { beginWorkspaceCall } from "./active-work";
-import { publicEndpoint, redactExchange, validateApiResponse, validationOutcome, workspaceAddressIssue, workspaceError } from "./api-workspace-core";
+import { publicEndpoint, redactExchange, scenarioHttpChecks, validateApiResponse, validationOutcome, workspaceAddressIssue, workspaceError } from "./api-workspace-core";
 import { JSON_DOCUMENT_BYTES } from "./json-limit";
 import {
   adminServiceView, applyRemoteSnapSignatures, assertServiceSecrets, buildManagedRequest, emptyServiceConfig, normalizeServiceDraft, sealServiceConfig, userServiceView,
@@ -199,8 +199,8 @@ export class ApiServiceStore {
     if ((scenarios.length || scenarioId) && !scenario) throw workspaceError("Pilih skenario yang tersedia untuk service ini.");
     const expectedHttpStatus = scenario?.httpStatus ?? config.response.expectedHttpStatus;
     const expectedResponseCode = scenario ? scenario.code || null : config.response.expectedResponseCode;
-    const built = buildManagedRequest(row.endpoint, row.method, config, { headers: input.headers, params: input.params, body: input.body }, crypto);
-    await applyRemoteSnapSignatures({ url: built.url, method: row.method, headers: built.headers, body: built.body, sensitiveValues: built.sensitiveValues }, config.scripts, crypto);
+    const built = buildManagedRequest(row.endpoint, row.method, config, { headers: input.headers, headerOverrides: input.headerOverrides, params: input.params, body: input.body, scenario: scenario ?? null }, crypto);
+    await applyRemoteSnapSignatures({ url: built.url, method: row.method, headers: built.headers, body: built.body, sensitiveValues: built.sensitiveValues }, config.scripts, crypto, { blocked: built.blocked, explicit: built.explicitNames });
     let resolved: { address: string }[] = [];
     const endpoint = publicEndpoint(built.url);
     const historyId = randomUUID();
@@ -210,6 +210,7 @@ export class ApiServiceStore {
     let responseBytes = 0;
     let bodyText = "";
     const responseHeaders: Record<string, string> = {};
+    const headerRows: { key: string; value: string }[] = [];
     const started = Date.now();
     const call = beginWorkspaceCall(user.id);
     let cancelled = false;
@@ -222,7 +223,13 @@ export class ApiServiceStore {
       const response = await this.http(built.url, { method: row.method, headers: built.headers, body: built.body, redirect: "manual", signal: joinAbort(call.signal, AbortSignal.timeout(15_000)) });
       if (response.status >= 300 && response.status < 400) throw workspaceError(`Redirect HTTP ${response.status} ditolak. API Workspace tidak mengikuti lokasi lain.`);
       httpStatus = response.status;
-      response.headers.forEach((value, key) => { responseHeaders[key] = value; });
+      response.headers.forEach((value, key) => {
+        responseHeaders[key] = value;
+        if (key.toLowerCase() !== "set-cookie") headerRows.push({ key, value });
+      });
+      const cookies = typeof response.headers.getSetCookie === "function" ? response.headers.getSetCookie() : [];
+      if (cookies.length) for (const value of cookies) headerRows.push({ key: "set-cookie", value });
+      else if (responseHeaders["set-cookie"]) headerRows.push({ key: "set-cookie", value: responseHeaders["set-cookie"] });
       const reader = response.body?.getReader();
       const chunks: Buffer[] = [];
       if (reader) {
@@ -260,22 +267,18 @@ export class ApiServiceStore {
       kind: transportFailure.kind,
       code: transportFailure.code,
     }));
-    const checks = validateApiResponse({
+    const checks = scenario ? scenarioHttpChecks(scenario.httpStatus, httpStatus, transportError) : validateApiResponse({
       httpStatus, headers: responseHeaders, bodyText, durationMs,
-      expectedHttpStatus, expectedResponseCode, scenarioExpectation: !!scenario,
-      responseSchema: scenario?.kind === "negative" ? null : config.response.schema,
+      expectedHttpStatus, expectedResponseCode, scenarioExpectation: false,
+      responseSchema: config.response.schema,
       requiredHeaders: [],
       requestSchema: undefined,
       requestBodyText: null,
       maxDurationMs: null,
       transportError,
     });
-    if (scenario?.message && !transportError) {
-      let message: unknown;
-      try { message = JSON.parse(bodyText)?.responseMessage; } catch { /* body may be raw */ }
-      checks.push({ name: "Response message", status: message === scenario.message ? "passed" : "failed", detail: message === scenario.message ? "Sesuai skenario." : "Pesan berbeda dari skenario." });
-    }
-    for (const field of scenario?.kind === "negative" ? [] : config.response.requiredFields) {
+    if (!scenario && config.response.requiredFields.length) {
+    for (const field of config.response.requiredFields) {
       let present = false;
       try {
         const parsed = JSON.parse(bodyText) as Record<string, unknown>;
@@ -284,9 +287,31 @@ export class ApiServiceStore {
       } catch { present = false; }
       checks.push({ name: `Field ${field}`, status: transportError ? "not_executed" : present ? "passed" : "failed", detail: present ? "Ada." : "Tidak ada di response." });
     }
+    }
     const outcome = validationOutcome(checks);
     const storedHeaders = redactExchange(responseHeaders, built.sensitiveValues);
-    const storedBody = responseBytes > JSON_DOCUMENT_BYTES ? "[Response melebihi 1 MB]" : redactExchange((() => { try { return JSON.parse(bodyText); } catch { return bodyText; } })(), built.sensitiveValues);
+    let storedBody: unknown;
+    let visibleBody: string;
+    if (responseBytes > JSON_DOCUMENT_BYTES) {
+      visibleBody = "[Response melebihi 1 MB]";
+      storedBody = visibleBody;
+    } else {
+      try {
+        const parsed: unknown = JSON.parse(bodyText);
+        storedBody = redactExchange(parsed, built.sensitiveValues);
+        const safeJson = JSON.stringify(storedBody);
+        visibleBody = safeJson === JSON.stringify(parsed) ? bodyText : safeJson;
+      } catch {
+        visibleBody = String(redactExchange(bodyText, built.sensitiveValues));
+        storedBody = visibleBody;
+      }
+    }
+    // Apply the key-aware policy per row to preserve repeated response headers.
+    const visibleRows = headerRows.map(row => {
+      const safe = redactExchange({ [row.key]: row.value }, built.sensitiveValues) as Record<string, string>;
+      const [key, value] = Object.entries(safe)[0];
+      return { key, value };
+    });
     const timestampScript = config.scripts.find(script => script.fn === "timestamp");
     const diagnostics = {
       resolvedAddresses: resolved.map(item => item.address),
@@ -327,7 +352,7 @@ export class ApiServiceStore {
     return {
       ok: transportError == null, historyId, httpStatus, durationMs, responseBytes,
       statusText: transportError ?? `HTTP ${httpStatus}`,
-      headers: storedHeaders, body: bodyText, checks, validation: outcome, status: sharedStatus, endpoint,
+      headers: storedHeaders, headerRows: visibleRows, body: visibleBody, checks: requestJson.checks, validation: outcome, status: sharedStatus, endpoint, expectedHttpStatus: scenario?.httpStatus ?? null,
       responseCode, transportError: transportFailure, diagnostics,
     };
   }

@@ -21,12 +21,13 @@ export default function DataTable({ columns, busy = false, error = "", empty = "
       <div className="table-wrap" aria-busy={busy}>
         <table>
           <thead>
-            <tr>{columns.map((col) => <th key={col}>{col}</th>)}</tr>
+            <tr>{columns.map((col) => <th key={col} scope="col">{col}</th>)}</tr>
           </thead>
-          <tbody>{hasRows ? children : null}</tbody>
+          <tbody>{hasRows ? children : busy ? Array.from({ length: 3 }, (_, row) =>
+            <tr aria-hidden="true" key={row}>{columns.map(col => <td key={col}><span className="skeleton-cell" /></td>)}</tr>) : null}</tbody>
         </table>
         {!hasRows && !busy && !error && <p className="empty-note">{empty}</p>}
-        {busy && !hasRows && <p className="empty-note">Memuat data…</p>}
+        {busy && !hasRows && <span className="sr-only" role="status">Memuat data…</span>}
       </div>
       {footer}
     </div>

@@ -84,16 +84,6 @@ export default function TestingProgress({progress,running,formReady,accountBusy=
           :`Menunggu formulir ${product} siap dipakai kembali…`;
 
   useEffect(()=>{end.current?.scrollIntoView({block:"nearest"});},[progress.steps.length,cancelError,statusText]);
-  useEffect(()=>{
-    const onKey=(event:KeyboardEvent)=>{
-      if(event.key!=="Escape")return;
-      if(!canClose){event.preventDefault();event.stopPropagation();return;}
-      onClose();
-    };
-    window.addEventListener("keydown",onKey,true);
-    return ()=>window.removeEventListener("keydown",onKey,true);
-  },[canClose,onClose]);
-
   async function cancel(){setCancelRequested(true);setCancelError("");try{await onCancel();}catch(error){setCancelError((error as Error).message);setCancelRequested(false);}}
 
   return <div className="modal-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!canClose){event.preventDefault();event.stopPropagation();}}} onClick={event=>{if(event.target===event.currentTarget){if(!canClose){event.preventDefault();return;}onClose();}}}>

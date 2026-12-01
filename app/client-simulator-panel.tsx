@@ -385,7 +385,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
         <HistoryToolbar query={historyQuery} onQuery={value=>{setHistoryQuery(value);setOffset(0);}} loading={historyData.loading} placeholder="Cari penyedia, service, status..."/>
       </div>
       <HistoryFilter value={historyRange} onChange={range=>{setHistoryRange(range);setOffset(0);}} filters={historyFilters} onFiltersChange={next=>{setHistoryFilters(next);setOffset(0);}} isAdmin={canViewAll} pageSize={pageSize} pageSizeBusy={historyData.loading} onPageSizeChange={size=>{setPageSize(size);setOffset(0);}}/>
-      <div className="table-wrap" aria-busy={historyData.loading}><table><thead><tr><th>WAKTU</th>{canViewAll&&<th>PELAKSANA</th>}<th>SERVICE / PENYEDIA</th><th>STATUS</th><th>HTTP / PDF</th><th>DURASI</th><th>AKSI</th></tr></thead>
+      <div className="table-wrap" tabIndex={0} role="region" aria-label="History Testing Client Simulator" aria-busy={historyData.loading}><table><thead><tr><th>WAKTU</th>{canViewAll&&<th>PELAKSANA</th>}<th>SERVICE / PENYEDIA</th><th>STATUS</th><th>HTTP / PDF</th><th>DURASI</th><th>AKSI</th></tr></thead>
         <tbody>{historyRuns.map(run=>{
           const name=object(run.request)?String(run.request.activityName??""):"";
           const pdf=countsOf(run);

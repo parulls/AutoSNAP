@@ -40,7 +40,7 @@ export function useHistory(api:Api,range:HistoryRange,mode:string,search:string,
     return()=>window.clearInterval(timer);
   },[settled,refresh]);
   const data=valid&&result?result.data:empty;
-  return {...data,loading:valid&&result?.key!==key,error:!valid?"Pilih rentang tanggal yang valid.":result?.key===key?result.error:"",refresh};
+  return {...data,summaryReady:!!settled && !settled.error,loading:valid&&result?.key!==key,error:!valid?"Pilih rentang tanggal yang valid.":result?.key===key?result.error:"",refresh};
 }
 
 export function operatorLabel(run:Run){

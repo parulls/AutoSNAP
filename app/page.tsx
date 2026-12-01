@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, fetchState } from "./api-client";
 import type { WorkspaceFocus } from "./workspace-focus";
 import AuthScreen from "./auth-screen";
@@ -23,12 +23,24 @@ export default function Home(){
   const [error,setError]=useState(""),[notice,setNotice]=useState(""),[sidebarOpen,setSidebarOpen]=useState(true),[profileOpen,setProfileOpen]=useState(false),[masterFocus,setMasterFocus]=useState<{kind:"sim_provider";providerId?:string;token:number}|null>(null);
   const [logoutOpen,setLogoutOpen]=useState(false),[loggingOut,setLoggingOut]=useState(false),[bootError,setBootError]=useState(""),[bootAttempt,setBootAttempt]=useState(0);
   const [focus,setFocus]=useState<WorkspaceFocus|null>(null);
+  const profile = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!profileOpen) return;
+    const dismiss = (event: PointerEvent | FocusEvent) => {
+      if (event.target instanceof Node && !profile.current?.contains(event.target)) setProfileOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, [profileOpen]);
   async function reload(){setState(await fetchState());}
   useEffect(()=>{
     const controller=new AbortController();
     const timer=window.setTimeout(()=>controller.abort(),20_000);
     let cancelled=false;
-    setLoading(true);
     fetchState(controller.signal).then(next=>{if(!cancelled){setState(next);setBootError("");}}).catch(e=>{
       if(cancelled)return;
       const name=(e as Error).name;
@@ -62,11 +74,16 @@ export default function Home(){
   const common={state,api,reload,setError,setNotice};
   return <div className={`app-shell${sidebarOpen?"":" sidebar-collapsed"}`}>
     <aside className="sidebar" aria-label="Sidebar">
-      <div className="sidebar-header"><span className="workspace-label">WORKSPACE</span><button className="sidebar-toggle" aria-label={sidebarOpen?"Tutup sidebar":"Buka sidebar"} aria-expanded={sidebarOpen} title={sidebarOpen?"Tutup sidebar":"Buka sidebar"} onClick={()=>setSidebarOpen(value=>!value)}><UiIcon name="menu"/></button></div>
+      <div className="sidebar-header"><span className="workspace-label"><span className="brand-mark" aria-hidden="true"/>AutoSNAP</span><button className="sidebar-toggle" aria-label={sidebarOpen?"Tutup sidebar":"Buka sidebar"} aria-expanded={sidebarOpen} title={sidebarOpen?"Tutup sidebar":"Buka sidebar"} onClick={()=>setSidebarOpen(value=>!value)}><UiIcon name="menu"/></button></div>
       <nav aria-label="Navigasi utama">{allowedPages.map(entry=><button key={entry.label} title={entry.label} aria-label={entry.label} aria-current={entry.label===visiblePage?"page":undefined} className={entry.label===visiblePage?"active":""} onClick={()=>{setFocus(null);setPage(entry.label);setError("");setNotice("");}}><UiIcon name={entry.icon}/><span className="nav-label">{entry.label}</span></button>)}</nav>
     </aside>
     <main className="main-content">
-      <header className="topbar"><div className="topbar-title"><div><div className="breadcrumb">Workspace <span>/</span> {visiblePage??"Tidak ada akses"}</div><h1>{visiblePage??"Tidak ada akses menu"}</h1></div></div><div className="profile-menu"><button className="profile-trigger" aria-expanded={profileOpen} onClick={()=>setProfileOpen(value=>!value)}><span className="avatar">{state.user.username.slice(0,2).toUpperCase()}</span><span><strong>{state.user.username}</strong><small>{state.user.roleName||(state.user.role==="admin"?"Admin":state.user.role==="petugas"?"Petugas":state.user.role)}</small></span></button>{profileOpen&&<div className="profile-dropdown">{allowedPages.some(entry=>entry.label==="User Management")&&<button onClick={()=>{setPage("User Management");setProfileOpen(false);}}>Ubah password</button>}<button className="danger-action" onClick={()=>{setProfileOpen(false);setLogoutOpen(true);}}><UiIcon name="logout"/>Keluar</button></div>}</div></header>
+      <header className="topbar"><div className="topbar-title"><div><div className="breadcrumb">Workspace <span>/</span> {visiblePage??"Tidak ada akses"}</div><h1>{visiblePage??"Tidak ada akses menu"}</h1></div></div><div className="profile-menu" ref={profile} onKeyDown={event => {
+        if (event.key === "Escape" && profileOpen) {
+          setProfileOpen(false);
+          profile.current?.querySelector("button")?.focus();
+        }
+      }}><button className="profile-trigger" aria-label={`Menu akun ${state.user.username}`} aria-expanded={profileOpen} onClick={()=>setProfileOpen(value=>!value)}><span className="avatar">{state.user.username.slice(0,2).toUpperCase()}</span><span><strong>{state.user.username}</strong><small>{state.user.roleName||(state.user.role==="admin"?"Admin":state.user.role==="petugas"?"Petugas":state.user.role)}</small></span></button>{profileOpen&&<div className="profile-dropdown">{allowedPages.some(entry=>entry.label==="User Management")&&<button onClick={()=>{setPage("User Management");setProfileOpen(false);}}>Ubah password</button>}<button className="danger-action" onClick={()=>{setProfileOpen(false);setLogoutOpen(true);}}><UiIcon name="logout"/>Keluar</button></div>}</div></header>
       {error&&<div className="form-error" role="alert">{error}<button aria-label="Tutup pesan kesalahan" onClick={()=>setError("")}>×</button></div>}
       {notice&&<div className="form-notice" role="status">{notice}<button aria-label="Tutup pemberitahuan" onClick={()=>setNotice("")}>×</button></div>}
       {visiblePage==="Dashboard"&&<Dashboard state={state} api={api} reload={reload} openModule={next=>{setFocus(next);setPage(next.page);setError("");setNotice("");}}/>}

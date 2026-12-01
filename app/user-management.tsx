@@ -1,5 +1,7 @@
 "use client";
 
+import { navigateTabs } from "./tabs";
+import Button from "./button";
 import { FormEvent, useEffect, useState } from "react";
 import type { Api, Operator, State } from "./model";
 import PasswordInput from "./password-input";
@@ -69,10 +71,8 @@ export default function UserManagement({ state, api, reload, setError, setNotice
   }, [api, page, pageSize, search, roleFilter, statusFilter, listToken]);
 
   useEffect(() => {
-    if (!detail) { setInsight(null); return; }
+    if (!detail) return;
     let active = true;
-    setInsight(null);
-    setInsightError("");
     void api("userInsight", { id: detail.id }).then(data => { if (active) setInsight(data); }).catch(error => { if (active) setInsightError((error as Error).message); });
     return () => { active = false; };
   }, [api, detail]);
@@ -164,12 +164,9 @@ export default function UserManagement({ state, api, reload, setError, setNotice
 
   return (
     <section className="card master-card">
-      <div className="section-header master-toolbar">
-        <div><h2>User Management</h2></div>
-      </div>
-      <div className="tabs" role="tablist">
-        <button type="button" role="tab" aria-selected={panel === "users"} className={panel === "users" ? "active" : ""} onClick={() => setPanel("users")}>Kelola User</button>
-        <button type="button" role="tab" aria-selected={panel === "roles"} className={panel === "roles" ? "active" : ""} onClick={() => setPanel("roles")}>Kelola Role</button>
+      <div className="tabs" role="tablist" aria-label="User Management" onKeyDown={navigateTabs}>
+        <button type="button" role="tab" tabIndex={panel === "users" ? 0 : -1} aria-selected={panel === "users"} className={panel === "users" ? "active" : ""} onClick={() => setPanel("users")}>Kelola User</button>
+        <button type="button" role="tab" tabIndex={panel === "roles" ? 0 : -1} aria-selected={panel === "roles"} className={panel === "roles" ? "active" : ""} onClick={() => setPanel("roles")}>Kelola Role</button>
       </div>
       {panel === "roles" ? <RoleManager api={api} isAdmin={isAdmin} setNotice={setNotice} /> : <>
 
@@ -220,7 +217,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
             <td><span className={`status-badge ${user.active ? "passed" : "skipped"}`}>{user.active ? "Aktif" : "Menunggu aktivasi / nonaktif"}</span></td>
             <td>
               <div className="inline-actions">
-                <IconButton action="detail" disabled={busy} onClick={() => setDetail(user)} />
+                <IconButton action="detail" disabled={busy} onClick={() => { setInsight(null); setInsightError(""); setDetail(user); }} />
                 {(canUpdate || user.id === state.user?.id) && <IconButton action="edit" disabled={busy} onClick={() => open(user)} />}
                 {(canUpdate || user.id === state.user?.id) && <IconButton action="password" disabled={busy} onClick={() => open(user, true)} />}
                 {canUpdate && isAdmin && user.id !== state.user?.id && (
@@ -278,7 +275,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
             <div className="modal-body"><p>Hapus akun {pendingDelete.username}? Tindakan ini tidak dapat dibatalkan.</p></div>
             <div className="modal-footer">
               <button type="button" className="secondary-button" disabled={busy} onClick={() => setPendingDelete(null)}>Batal</button>
-              <button type="button" className="danger-button" disabled={busy} onClick={() => void change(pendingDelete, "delete")}>{busy ? "Menghapus..." : "Konfirmasi"}</button>
+              <Button variant="danger" busy={busy} onClick={() => void change(pendingDelete, "delete")}>Konfirmasi</Button>
             </div>
           </div>
         </div>
@@ -310,7 +307,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
             </div>
             <div className="modal-footer">
               <button type="button" className="secondary-button" disabled={busy} onClick={() => { setTarget(null); setModalError(""); }}>Batal</button>
-              <button className="primary-button" disabled={busy}>{busy ? "Menyimpan..." : "Simpan"}</button>
+              <Button type="submit" busy={busy}>Simpan</Button>
             </div>
           </form>
         </div>

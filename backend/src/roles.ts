@@ -99,22 +99,27 @@ export async function saveRole(db: DatabaseService, input: Record<string, unknow
     if (found.length !== serviceIds.length) fail("API Service tidak ditemukan.");
   }
   const now = new Date().toISOString();
-  let id = existing?.id ?? "";
-  if (!id) {
-    id = slug(name);
-    if (!id) fail("Nama peran sudah dipakai oleh peran bawaan.");
-    const taken = await db.one("SELECT id FROM autosnap_roles WHERE id=$1 OR LOWER(name)=LOWER($2)", [id, name]);
-    if (taken) fail("Nama peran sudah digunakan.", 409);
-    await db.query("INSERT INTO autosnap_roles (id,name,description,privileges,system,created_at,updated_at) VALUES ($1,$2,$3,$4::jsonb,FALSE,$5,$5)", [id, name, description, JSON.stringify(privileges), now]);
-  } else {
-    const duplicate = await db.one("SELECT id FROM autosnap_roles WHERE LOWER(name)=LOWER($1) AND id<>$2", [name, id]);
-    if (duplicate) fail("Nama peran sudah digunakan.", 409);
-    await db.query("UPDATE autosnap_roles SET name=$1,description=$2,privileges=$3::jsonb,updated_at=$4 WHERE id=$5", [existing?.id === "admin" ? "Admin" : name, description, JSON.stringify(privileges), now, id]);
-  }
-  if (id !== "admin") {
-    await db.query("DELETE FROM autosnap_role_services WHERE role_id=$1", [id]);
-    for (const serviceId of serviceIds) await db.query("INSERT INTO autosnap_role_services (role_id,service_id) VALUES ($1,$2)", [id, serviceId]);
-  }
+  const id = existing?.id ?? slug(name);
+  if (!id) fail("Nama peran sudah dipakai oleh peran bawaan.");
+  await db.transaction(async query => {
+    if (!existing) {
+      // Serialize creators before counting, including the three seeded system roles.
+      await query("SELECT id FROM autosnap_roles WHERE id='admin' FOR UPDATE");
+      const [count] = await query<{ total: number }>("SELECT COUNT(*)::int AS total FROM autosnap_roles");
+      if (count.total >= 5) fail("Maksimal lima peran termasuk peran sistem.", 409);
+      const [taken] = await query("SELECT id FROM autosnap_roles WHERE id=$1 OR LOWER(name)=LOWER($2)", [id, name]);
+      if (taken) fail("Nama peran sudah digunakan.", 409);
+      await query("INSERT INTO autosnap_roles (id,name,description,privileges,system,created_at,updated_at) VALUES ($1,$2,$3,$4::jsonb,FALSE,$5,$5)", [id, name, description, JSON.stringify(privileges), now]);
+    } else {
+      const [duplicate] = await query("SELECT id FROM autosnap_roles WHERE LOWER(name)=LOWER($1) AND id<>$2", [name, id]);
+      if (duplicate) fail("Nama peran sudah digunakan.", 409);
+      await query("UPDATE autosnap_roles SET name=$1,description=$2,privileges=$3::jsonb,updated_at=$4 WHERE id=$5", [id === "admin" ? "Admin" : name, description, JSON.stringify(privileges), now, id]);
+    }
+    if (id !== "admin") {
+      await query("DELETE FROM autosnap_role_services WHERE role_id=$1", [id]);
+      for (const serviceId of serviceIds) await query("INSERT INTO autosnap_role_services (role_id,service_id) VALUES ($1,$2)", [id, serviceId]);
+    }
+  });
   const saved = await roleById(db, id);
   await syncMembers(db, saved, actor.id);
   return saved;

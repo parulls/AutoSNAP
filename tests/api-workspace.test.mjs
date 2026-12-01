@@ -103,7 +103,7 @@ test("API Workspace tabs can switch back and refresh their own data", () => {
   const source = readFileSync(join(root, "app", "api-workspace.tsx"), "utf8");
   assert.match(source, /setSelectedRun\(null\); setTab\(item\)/);
   assert.match(source, /function refreshActiveTab\(\)/);
-  assert.match(source, /resetRequest\(\)/);
+  assert.match(source, /setResetToken\(value => value \+ 1\)/);
   assert.match(source, /historyView\.refresh\(\)/);
   assert.match(source, /Reset form request/);
   assert.match(source, /Refresh history/);

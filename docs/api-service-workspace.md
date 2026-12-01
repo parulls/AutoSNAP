@@ -132,7 +132,7 @@ File Postman memberikan contoh nilai, tetapi tidak memuat schema atau daftar fie
 
 1. Admin membuat service atau mengimpor Postman. Setiap request disimpan sebagai service terpisah.
 2. Admin meninjau endpoint, field editable, credential, function, dan ekspektasi response. Service dengan credential yang belum lengkap disimpan nonaktif.
-3. Admin memberi API Service Access pada akun petugas melalui User Management. Pemilihan service juga mengaktifkan privilege API Workspace; backend menolak grant yang tidak konsisten.
+3. Di User Management, Admin memilih menu API Workspace dan service yang diizinkan pada peran, lalu menetapkan peran pada pengguna. Backend memeriksa akses service saat menyusun katalog dan saat mengeksekusi request.
 4. Petugas memilih service, membaca Dokumentasi, dan mengisi field yang diizinkan.
 5. Backend memuat konfigurasi asli, memeriksa grant dan status aktif, menggabungkan input yang diizinkan, membentuk signature, lalu mengirim request aktual.
 6. Response aktual divalidasi, disensor dari credential sensitif, disimpan ke History Testing, dan ditampilkan ke petugas.

@@ -11,14 +11,14 @@ export type ServiceMethod = typeof methods[number];
 export type ScriptFn = typeof scriptFns[number];
 type DataType = typeof dataTypes[number];
 
-export type StoredHeader = { name: string; value: string; required: boolean; editable: boolean; sensitive: boolean; sealed: string };
+export type StoredHeader = { id: string; name: string; description: string; value: string; required: boolean; editable: boolean; sensitive: boolean; sealed: string };
 export type StoredParam = { name: string; in: "query" | "path"; dataType: DataType; required: boolean; defaultValue: string; description: string; editable: boolean };
 export type StoredBody = { mode: "none" | "json" | "raw"; template: string; editable: boolean; requiredFields: string[]; readOnlyFields: string[] };
 export type StoredAuthHeader = { name: string; sealed: string };
 export type StoredAuth = { type: "none" | "basic" | "bearer" | "apikey" | "custom"; username: string; header: string; in: "header" | "query"; passwordSealed: string; tokenSealed: string; headers: StoredAuthHeader[] };
 export type StoredScript = { fn: ScriptFn; header: string; payload: string; variable?: string; basePath?: string; sealed: string };
 export type StoredResponseCode = { httpStatus: number | null; code: string; message: string; description: string };
-export type ServiceScenario = { id: string; name: string; kind: "positive" | "negative"; description: string; httpStatus: number; code: string; message: string };
+export type ServiceScenario = { id: string; name: string; httpStatus: number; description?: string; kind?: "positive" | "negative"; code?: string; message?: string; values?: Record<string, string> };
 export type StoredResponse = { scenarios?: ServiceScenario[]; expectedHttpStatus: number | null; expectedResponseCode: string | null; schema: Record<string, unknown> | null; requiredFields: string[]; responseCodes: StoredResponseCode[] };
 export type StoredConfig = { headers: StoredHeader[]; parameters: StoredParam[]; body: StoredBody; auth: StoredAuth; scripts: StoredScript[]; preRequest?: string; testScript?: string; response: StoredResponse };
 
@@ -50,7 +50,7 @@ const names = (value: unknown, limit: number) => {
 
 function headerName(value: unknown, label: string) {
   const name = clip(value, 80);
-  if (!/^[A-Za-z0-9-]+$/.test(name)) throw workspaceError(`${label} tidak valid.`);
+  if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) throw workspaceError(`${label} tidak valid.`);
   return name;
 }
 
@@ -91,14 +91,14 @@ export function normalizeServiceDraft(raw: unknown, previous?: StoredConfig): Se
   if (!endpoint) throw workspaceError("Endpoint wajib diisi.");
   const source = asObject(raw.config) ? raw.config : {};
   const prior = previous ?? emptyServiceConfig();
-  const headers = normalizeHeaders(source.headers, prior.headers);
-  const parameters = normalizeParams(source.parameters);
-  const body = normalizeBody(source.body);
-  const auth = normalizeAuth(source.auth, prior.auth);
-  const scripts = normalizeScripts(source.scripts, prior.scripts);
+  const headers = source.headers === undefined ? prior.headers : normalizeHeaders(source.headers, prior.headers);
+  const parameters = source.parameters === undefined ? prior.parameters : normalizeParams(source.parameters);
+  const body = source.body === undefined ? prior.body : normalizeBody(source.body);
+  const auth = source.auth === undefined ? prior.auth : normalizeAuth(source.auth, prior.auth);
+  const scripts = source.scripts === undefined ? prior.scripts : normalizeScripts(source.scripts, prior.scripts);
   const preRequest = source.preRequest === undefined ? prior.preRequest ?? "" : scriptSource(source.preRequest);
   const testScript = source.testScript === undefined ? prior.testScript ?? "" : scriptSource(source.testScript);
-  const response = normalizeResponse(source.response);
+  const response = source.response === undefined ? prior.response : normalizeResponse(source.response, prior.response, headers);
   checkEndpoint(endpoint, parameters);
   return {
     code, name,
@@ -111,6 +111,12 @@ export function normalizeServiceDraft(raw: unknown, previous?: StoredConfig): Se
   };
 }
 
+export function storedHeaderId(header: { id?: string; name: string }) {
+  const id = String(header.id ?? "").trim();
+  if (/^(?:legacy:[a-z0-9-]{1,80}|[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.test(id)) return id;
+  return `legacy:${header.name.toLowerCase()}`;
+}
+
 function normalizeHeaders(value: unknown, previous: StoredHeader[]): StoredHeader[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
@@ -121,14 +127,17 @@ function normalizeHeaders(value: unknown, previous: StoredHeader[]): StoredHeade
     if (seen.has(key)) throw workspaceError(`Header ${name} dobel.`);
     seen.add(key);
     const sensitive = flag(item.sensitive) || /secret|token|password|authorization|signature|api.?key|cookie|private.?key/i.test(name);
-    const prior = previous.find(row => row.name.toLowerCase() === key);
+    const prior = previous.find(row => row.id && row.id === storedHeaderId({ id: String(item.id ?? ""), name })) ?? previous.find(row => row.name.toLowerCase() === key);
+    const typed = item.value === undefined ? undefined : clip(item.value, 4000);
     return {
+      id: storedHeaderId({ id: String(item.id ?? prior?.id ?? ""), name }),
       name,
-      value: sensitive ? "" : clip(item.value, 4000),
-      required: flag(item.required),
+      description: item.description === undefined ? prior?.description ?? "" : clip(item.description, 300),
+      value: sensitive ? "" : typed === undefined ? (prior?.sensitive ? "" : prior?.value ?? "") : typed,
+      required: item.required === undefined ? prior?.required === true : flag(item.required),
       editable: true,
       sensitive,
-      sealed: sensitive && !clip(item.value, 4000) ? prior?.sealed ?? "" : "",
+      sealed: sensitive && !typed ? prior?.sealed ?? "" : "",
     };
   });
 }
@@ -211,33 +220,56 @@ function defaultScriptHeader(fn: ScriptFn) {
   return "X-REQUEST-ID";
 }
 
-function normalizeScenarios(value: unknown): ServiceScenario[] {
-  if (value === undefined) return [];
+function normalizeScenarioValues(value: unknown, headerIds: Set<string>, previous?: Record<string, string>) {
+  if (value === undefined) return previous;
+  if (!asObject(value)) throw workspaceError("Nilai bawaan header skenario tidak valid.");
+  const values: Record<string, string> = {};
+  for (const [id, entry] of Object.entries(value)) {
+    if (!headerIds.has(id)) continue;
+    if (typeof entry !== "string") throw workspaceError("Nilai bawaan header skenario harus teks.");
+    const text = entry.slice(0, 4000);
+    if (text.trim()) values[id] = text;
+  }
+  return values;
+}
+
+function normalizeScenarios(value: unknown, previous: ServiceScenario[] = [], headers: StoredHeader[] = []): ServiceScenario[] {
+  if (value === undefined) return previous;
   if (!Array.isArray(value) || value.length > 100) throw workspaceError("Maksimal 100 skenario per service.");
+  const headerIds = new Set(headers.map(storedHeaderId));
   const ids = new Set<string>();
   return value.map((row, index) => {
     if (!asObject(row)) throw workspaceError("Skenario tidak valid.");
     const id = String(row.id ?? "");
     const name = clip(row.name, 120);
-    const description = clip(row.description, 1000);
     const httpStatus = Number(row.httpStatus);
-    const code = clip(row.code, 32);
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || ids.has(id)) throw workspaceError("ID skenario harus unik dalam service.");
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(id) || ids.has(id)) throw workspaceError("ID skenario harus unik dalam service.");
     ids.add(id);
-    if (!name || !description || !["positive", "negative"].includes(String(row.kind))) throw workspaceError(`Lengkapi nama, jenis, dan deskripsi skenario baris ${index + 1}.`);
+    if (!name) throw workspaceError(`Nama skenario baris ${index + 1} wajib diisi.`);
     if (!Number.isInteger(httpStatus) || httpStatus < 100 || httpStatus > 599) throw workspaceError("Expected HTTP skenario harus 100–599.");
+    const prior = previous.find(item => item.id === id);
+    const code = row.code === undefined ? prior?.code ?? "" : clip(row.code, 32);
     if (code && !/^\d{3}(?:\d{2}|xx)\d{2}$/.test(code)) throw workspaceError("Kode SNAP skenario harus 7 digit atau memakai xx di posisi kode layanan.");
-    return { id, name, kind: row.kind as ServiceScenario["kind"], description, httpStatus, code, message: clip(row.message, 200) };
+    const kind = row.kind === "positive" || row.kind === "negative" ? row.kind : prior?.kind;
+    return {
+      id, name, httpStatus,
+      description: row.description === undefined ? prior?.description ?? "" : clip(row.description, 1000),
+      ...(kind ? { kind } : {}),
+      code, message: row.message === undefined ? prior?.message ?? "" : clip(row.message, 200),
+      values: normalizeScenarioValues(row.values, headerIds, prior?.values),
+    };
   });
 }
 
-function normalizeResponse(value: unknown): StoredResponse {
+function normalizeResponse(value: unknown, previous: StoredResponse = emptyServiceConfig().response, headers: StoredHeader[] = []): StoredResponse {
   const source = asObject(value) ? value : {};
-  const status = source.expectedHttpStatus == null || source.expectedHttpStatus === "" ? null : Number(source.expectedHttpStatus);
+  const status = source.expectedHttpStatus === undefined ? previous.expectedHttpStatus : source.expectedHttpStatus == null || source.expectedHttpStatus === "" ? null : Number(source.expectedHttpStatus);
   if (status !== null && (!Number.isInteger(status) || status < 100 || status > 599)) throw workspaceError("Expected HTTP status tidak valid.");
-  let schema: Record<string, unknown> | null = null;
-  try { schema = schemaOf(source.schema); } catch (error) { if (error && typeof error === "object" && "error" in error) throw error; throw workspaceError("Response schema harus object JSON."); }
-  const responseCodes = Array.isArray(source.responseCodes) ? source.responseCodes.slice(0, 80).map((item, index) => {
+  let schema = previous.schema;
+  if (source.schema !== undefined) {
+    try { schema = schemaOf(source.schema); } catch (error) { if (error && typeof error === "object" && "error" in error) throw error; throw workspaceError("Response schema harus object JSON."); }
+  }
+  const responseCodes = source.responseCodes === undefined ? previous.responseCodes ?? [] : Array.isArray(source.responseCodes) ? source.responseCodes.slice(0, 80).map((item, index) => {
     if (!asObject(item)) throw workspaceError(`Response code baris ${index + 1} tidak valid.`);
     const httpStatus = item.httpStatus == null || item.httpStatus === "" ? null : Number(item.httpStatus);
     if (httpStatus !== null && (!Number.isInteger(httpStatus) || httpStatus < 100 || httpStatus > 599)) throw workspaceError(`HTTP status response code baris ${index + 1} tidak valid.`);
@@ -247,7 +279,14 @@ function normalizeResponse(value: unknown): StoredResponse {
     if (!message) throw workspaceError(`Response message baris ${index + 1} wajib diisi.`);
     return { httpStatus, code, message, description: clip(item.description, 300) };
   }) : [];
-  return { scenarios: normalizeScenarios(source.scenarios), expectedHttpStatus: status, expectedResponseCode: clip(source.expectedResponseCode, 32) || null, schema, requiredFields: names(source.requiredFields, 40), responseCodes };
+  return {
+    scenarios: normalizeScenarios(source.scenarios, previous.scenarios ?? [], headers),
+    expectedHttpStatus: status,
+    expectedResponseCode: source.expectedResponseCode === undefined ? previous.expectedResponseCode : clip(source.expectedResponseCode, 32) || null,
+    schema,
+    requiredFields: source.requiredFields === undefined ? previous.requiredFields : names(source.requiredFields, 40),
+    responseCodes,
+  };
 }
 
 function checkEndpoint(endpoint: string, parameters: StoredParam[]) {
@@ -310,7 +349,7 @@ function openSecret(sealed: string, crypto: Crypto) {
 export function adminServiceView(config: StoredConfig) {
   return {
     requestHeaders: requestHeaderFields(config),
-    headers: config.headers.map(header => ({ name: header.name, value: header.sensitive ? "" : header.value, required: header.required, editable: true, sensitive: header.sensitive, configured: header.sensitive && !!header.sealed })),
+    headers: config.headers.map(header => ({ id: storedHeaderId(header), name: header.name, description: header.description ?? "", value: header.sensitive ? "" : header.value, required: header.required, editable: true, sensitive: header.sensitive, configured: header.sensitive && !!header.sealed })),
     parameters: config.parameters,
     body: config.body,
     auth: { type: config.auth.type, username: config.auth.username, header: config.auth.header, in: config.auth.in, password: "", token: "", passwordConfigured: !!config.auth.passwordSealed, tokenConfigured: !!config.auth.tokenSealed, headers: config.auth.headers.map(header => ({ name: header.name, value: "", configured: !!header.sealed })) },
@@ -359,11 +398,12 @@ export function userServiceView(config: StoredConfig) {
     authType: usesRequestBearer(config) ? "bearer" : config.auth.type,
     authHeader: config.auth.header, authIn: config.auth.in,
     scripts: config.scripts.map(script => ({ fn: script.fn, header: script.header })),
-    response: { scenarios: config.response.scenarios ?? [], expectedHttpStatus: config.response.expectedHttpStatus, expectedResponseCode: config.response.expectedResponseCode, requiredFields: config.response.requiredFields, responseCodes: config.response.responseCodes ?? [], schema: config.response.schema ? JSON.stringify(config.response.schema, null, 2) : "" },
+    headerDefinitions: config.headers.map(header => ({ id: storedHeaderId(header), name: header.name, description: header.description ?? "", sensitive: header.sensitive, configured: header.sensitive && !!header.sealed, value: header.sensitive ? "" : header.value })),
+    response: { scenarios: (config.response.scenarios ?? []).map(scenario => ({ id: scenario.id, name: scenario.name, httpStatus: scenario.httpStatus, ...(scenario.values ? { values: scenario.values } : {}) })), expectedHttpStatus: config.response.expectedHttpStatus, expectedResponseCode: config.response.expectedResponseCode, requiredFields: config.response.requiredFields, responseCodes: config.response.responseCodes ?? [], schema: config.response.schema ? JSON.stringify(config.response.schema, null, 2) : "" },
   };
 }
 
-export type ManagedInput = { headers?: unknown; params?: unknown; body?: unknown };
+export type ManagedInput = { headers?: unknown; headerOverrides?: unknown; params?: unknown; body?: unknown; scenario?: ServiceScenario | null };
 
 /** Accepts a raw token, a Bearer line, or the whole Access Token JSON response. */
 function snapAccessToken(raw: string) {
@@ -413,28 +453,33 @@ function jsonPathParts(path: string) {
   return parts;
 }
 
-function applyAuth(headers: Headers, url: URL, auth: StoredAuth, crypto: Crypto, overrides: Headers) {
-  if (auth.type === "basic" && !overrides.has("Authorization")) {
+function headerHeld(name: string, explicit: Headers, blocked: Set<string>) {
+  return blocked.has(name.toLowerCase()) || explicit.has(name);
+}
+
+function applyAuth(headers: Headers, url: URL, auth: StoredAuth, crypto: Crypto, explicit: Headers, blocked: Set<string>, controlled: boolean) {
+  if (auth.type === "basic" && !headerHeld("Authorization", explicit, blocked) && !controlled) {
     const password = openSecret(auth.passwordSealed, crypto);
     headers.set("Authorization", `Basic ${Buffer.from(`${auth.username}:${password}`).toString("base64")}`);
   }
-  if (auth.type === "apikey" && auth.tokenSealed && (auth.in === "query" || !overrides.has(auth.header))) {
+  if (auth.type === "apikey" && auth.tokenSealed && (auth.in === "query" || !headerHeld(auth.header, explicit, blocked) && !controlled)) {
     const token = openSecret(auth.tokenSealed, crypto);
     if (auth.in === "query") url.searchParams.set(auth.header || "api_key", token);
     else headers.set(auth.header || "X-API-KEY", token);
   }
-  if (auth.type === "custom") for (const header of auth.headers) if (header.sealed && !overrides.has(header.name)) headers.set(header.name, openSecret(header.sealed, crypto));
+  if (auth.type === "custom") for (const header of auth.headers) if (header.sealed && !headerHeld(header.name, explicit, blocked) && !controlled) headers.set(header.name, openSecret(header.sealed, crypto));
 }
 
-function applyScripts(headers: Headers, url: URL, body: string | undefined, method: string, scripts: StoredScript[], crypto: Crypto, overrides: Headers) {
+function applyScripts(headers: Headers, url: URL, body: string | undefined, method: string, scripts: StoredScript[], crypto: Crypto, explicit: Headers, blocked: Set<string>, controlled: boolean) {
+  const skip = (name: string) => headerHeld(name, explicit, blocked);
   for (const script of scripts.filter(item => item.fn === "timestamp")) {
-    if (overrides.has(script.header)) continue;
+    if (skip(script.header)) continue;
     const offsetSeconds = Math.min(600, Math.max(-600, Number(script.payload) || 0));
     const timestamp = offsetSeconds === 0 ? jakartaTimestamp() : new Date(Date.now() + offsetSeconds * 1000 + 7 * 3600000).toISOString().replace(/\.\d{3}Z$/, "+07:00");
     headers.set(script.header, timestamp);
   }
   for (const script of scripts) {
-    if (overrides.has(script.header)) continue;
+    if (skip(script.header)) continue;
     if (script.fn === "uuid") headers.set(script.header, randomUUID());
     if (script.fn === "external_id") headers.set(script.header, randomUUID().replace(/-/g, ""));
     if (script.fn === "hmac_sha256" || script.fn === "hmac_sha512") {
@@ -453,7 +498,7 @@ function applyScripts(headers: Headers, url: URL, body: string | undefined, meth
       const privateKey = openSecret(script.sealed, crypto);
       const clientId = headers.get("X-CLIENT-KEY") || headers.get("X-CLIENT-ID") || headers.get("X-PARTNER-ID") || "";
       const timestamp = headers.get("X-TIMESTAMP") || jakartaTimestamp();
-      headers.set("X-TIMESTAMP", timestamp);
+      if (!skip("X-TIMESTAMP")) headers.set("X-TIMESTAMP", timestamp);
       if (!clientId) throw workspaceError("Header client ID untuk signature access token belum diisi.");
       headers.set(script.header, getXSignatureAccessTokenFunction(privateKey, clientId, timestamp));
     }
@@ -462,10 +507,13 @@ function applyScripts(headers: Headers, url: URL, body: string | undefined, meth
       const secret = openSecret(script.sealed, crypto);
       const authorization = headers.get("Authorization") ?? "";
       const accessToken = authorization.replace(/^Bearer\s+/i, "").trim();
-      if (!accessToken) throw workspaceError("Bearer token untuk signature service belum diisi.");
+      if (!accessToken) {
+        if (blocked.has("authorization") || controlled) continue;
+        throw workspaceError("Bearer token untuk signature service belum diisi.");
+      }
       const timestamp = headers.get("X-TIMESTAMP") || jakartaTimestamp();
       const bodyHash = createHash("sha256").update(body ?? "").digest("hex").toLowerCase();
-      headers.set("X-TIMESTAMP", timestamp);
+      if (!skip("X-TIMESTAMP")) headers.set("X-TIMESTAMP", timestamp);
       const signingPath = script.basePath && url.pathname.startsWith(script.basePath + "/") ? url.pathname.slice(script.basePath.length) : url.pathname;
       const payload = `${method}:${signingPath}:${accessToken}:${bodyHash}:${timestamp}`;
       headers.set(script.header, createHmac("sha512", secret).update(payload).digest("base64"));
@@ -491,9 +539,13 @@ function utilityMessage(body: unknown) {
 }
 
 /** Bank Sumut menolak RSA lokal untuk access token. Signature diambil dari utility di host service yang sama. */
-export async function applyRemoteSnapSignatures(request: { url: URL; method: string; headers: Headers; body?: string; sensitiveValues: string[] }, scripts: StoredScript[], crypto: Crypto) {
+export async function applyRemoteSnapSignatures(request: { url: URL; method: string; headers: Headers; body?: string; sensitiveValues: string[] }, scripts: StoredScript[], crypto: Crypto, guard?: { blocked: Set<string>; explicit: Set<string> }) {
+  const blocked = guard?.blocked ?? new Set<string>();
+  const explicit = guard?.explicit ?? new Set<string>();
   for (const script of scripts) {
     if (script.payload !== "hit_api" || (script.fn !== "snap_access_token" && script.fn !== "snap_service")) continue;
+    if (blocked.has(script.header.toLowerCase()) || explicit.has(script.header.toLowerCase())) continue;
+    if (script.fn === "snap_service" && blocked.has("authorization")) continue;
     const secret = openSecret(script.sealed, crypto);
     if (!secret) throw workspaceError(script.fn === "snap_access_token" ? "Private key untuk signature access token belum diisi." : "Client secret untuk signature service belum diisi.");
     request.sensitiveValues.push(secret);
@@ -504,7 +556,7 @@ export async function applyRemoteSnapSignatures(request: { url: URL; method: str
     const issue = workspaceUrlIssue(signer.toString());
     if (issue) throw workspaceError(issue);
     const timestamp = request.headers.get("X-TIMESTAMP") || jakartaTimestamp();
-    request.headers.set("X-TIMESTAMP", timestamp);
+    if (!blocked.has("x-timestamp")) request.headers.set("X-TIMESTAMP", timestamp);
     const headers: Record<string, string> = { "X-TIMESTAMP": timestamp };
     let body: string | undefined;
     let serviceEndpoint = "";
@@ -516,7 +568,10 @@ export async function applyRemoteSnapSignatures(request: { url: URL; method: str
       headers.Private_Key = toAspiPrivateKey(secret);
     } else {
       serviceToken = (request.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-      if (!serviceToken) throw workspaceError("Bearer token untuk signature service belum diisi.");
+      if (!serviceToken) {
+        if (blocked.has("authorization")) continue;
+        throw workspaceError("Bearer token untuk signature service belum diisi.");
+      }
       const prefix = script.basePath && request.url.pathname.startsWith(`${script.basePath}/`) ? script.basePath : "";
       serviceEndpoint = prefix ? request.url.pathname.slice(prefix.length) : request.url.pathname;
       headers["Content-Type"] = "application/json";
@@ -554,26 +609,53 @@ export async function applyRemoteSnapSignatures(request: { url: URL; method: str
 }
 
 /** Only declared application headers may be overridden for this execution. */
+function headerText(name: string, raw: string) {
+  if (raw.length > 16384 || /[^\t\x20-\x7e\x80-\xff]/.test(raw)) throw workspaceError(`Nilai header ${name} tidak valid.`);
+  return raw.trim();
+}
+
 export function buildManagedRequest(endpoint: string, method: string, config: StoredConfig, input: ManagedInput, crypto: Crypto) {
   const headers = new Headers();
-  const overrides = new Headers();
+  const explicit = new Headers();
+  const blocked = new Set<string>();
   const fields = requestHeaderFields(config);
   const allowed = new Set(fields.map(field => field.name.toLowerCase()));
   const requestBearer = usesRequestBearer(config);
+  const scenario = input.scenario ?? null;
+  const controlled = !!scenario?.values;
+  const overrideInput = asObject(input.headerOverrides) ? input.headerOverrides : {};
+  for (const header of config.headers) {
+    const id = storedHeaderId(header);
+    if (!Object.prototype.hasOwnProperty.call(overrideInput, id)) continue;
+    const raw = overrideInput[id];
+    if (typeof raw !== "string") throw workspaceError(`Nilai header ${header.name} tidak valid.`);
+    const value = headerText(header.name, raw);
+    if (!value) blocked.add(header.name.toLowerCase());
+    else explicit.set(header.name, value);
+  }
+  if (controlled && scenario?.values) {
+    for (const header of config.headers) {
+      const id = storedHeaderId(header);
+      if (blocked.has(header.name.toLowerCase()) || explicit.has(header.name)) continue;
+      const value = headerText(header.name, scenario.values[id] ?? "");
+      if (value) explicit.set(header.name, value);
+    }
+  }
   for (const [name, raw] of Object.entries(asObject(input.headers) ? input.headers : {})) {
-    if (!allowed.has(name.toLowerCase())) continue;
+    if (!allowed.has(name.toLowerCase()) || blocked.has(name.toLowerCase())) continue;
     const declared = config.headers.find(header => header.name.toLowerCase() === name.toLowerCase());
     if (declared?.sensitive && declared.sealed && !(requestBearer && name.toLowerCase() === "authorization")) continue;
-    if (typeof raw !== "string" || raw.length > 16384 || /[^\t\x20-\x7e\x80-\xff]/.test(raw)) throw workspaceError(`Nilai header ${name} tidak valid.`);
-    if (raw.trim()) overrides.set(name, raw.trim());
+    if (typeof raw !== "string") throw workspaceError(`Nilai header ${name} tidak valid.`);
+    const value = headerText(name, raw);
+    if (value) explicit.set(declared?.name || name, value);
   }
-  if (requestBearer) {
-    const token = snapAccessToken(overrides.get("Authorization") ?? "");
-    if (!token || /\s/.test(token)) throw workspaceError("Tempel access token dari response Access Token. Response JSON utuh juga bisa ditempel.");
-    overrides.set("Authorization", `Bearer ${token}`);
+  if (requestBearer && !blocked.has("authorization")) {
+    const token = snapAccessToken(explicit.get("Authorization") ?? "");
+    if (token && !/\s/.test(token)) explicit.set("Authorization", `Bearer ${token}`);
+    else if (!controlled) throw workspaceError("Tempel access token dari response Access Token. Response JSON utuh juga bisa ditempel.");
   }
   for (const header of config.headers) {
-    if (overrides.has(header.name)) continue;
+    if (explicit.has(header.name) || blocked.has(header.name.toLowerCase()) || controlled) continue;
     const value = header.sensitive ? openSecret(header.sealed, crypto) : header.value;
     if (value) headers.set(header.name, value);
   }
@@ -591,17 +673,19 @@ export function buildManagedRequest(endpoint: string, method: string, config: St
     if (value) url.searchParams.set(param.name, value);
   }
   const body = requestBody(config, method, input);
-  if (config.body.mode === "json" && body !== undefined && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  applyAuth(headers, url, config.auth, crypto, overrides);
-  overrides.forEach((value, name) => headers.set(name, value));
-  applyScripts(headers, url, body, method, config.scripts, crypto, overrides);
+  if (config.body.mode === "json" && body !== undefined && !headers.has("Content-Type") && !blocked.has("content-type")) headers.set("Content-Type", "application/json");
+  applyAuth(headers, url, config.auth, crypto, explicit, blocked, controlled);
+  explicit.forEach((value, name) => { if (!blocked.has(name.toLowerCase())) headers.set(name, value); });
+  for (const name of blocked) headers.delete(name);
+  applyScripts(headers, url, body, method, config.scripts, crypto, explicit, blocked, controlled);
+  for (const name of blocked) headers.delete(name);
   for (const header of config.headers) {
-    if (header.required && !headers.get(header.name)) throw workspaceError(`Header ${header.name} wajib diisi.`);
+    if (header.required && !headers.get(header.name) && !blocked.has(header.name.toLowerCase()) && !controlled) throw workspaceError(`Header ${header.name} wajib diisi.`);
   }
   const issue = workspaceUrlIssue(url.toString());
   if (issue) throw workspaceError(issue);
-  const sensitiveValues = fields.filter(field => field.sensitive && overrides.has(field.name)).map(field => overrides.get(field.name)!);
+  const sensitiveValues = config.headers.filter(header => header.sensitive && explicit.has(header.name)).map(header => explicit.get(header.name)!);
   const bearer = headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
   if (bearer) sensitiveValues.push(bearer);
-  return { url, headers, body, sensitiveValues };
+  return { url, headers, body, sensitiveValues, blocked, explicitNames: new Set([...explicit.keys()].map(name => name.toLowerCase())) };
 }

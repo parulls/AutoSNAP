@@ -6,7 +6,7 @@
 - **Nest mirror (PGlite/tests only):** `migrations/`. Do **not** set `AUTOSNAP_RUN_MIGRATIONS=true` against shared Supabase.
 - **Runtime access:** Nest `DatabaseService` via `DATABASE_URL` (`search_path=autosnap,public`).
 - **Master data:** `autosnap_records` EAV. Canonical relation: `endpoint` → `service` → `template`.
-- **Account roles:** `admin` and `petugas`. Legacy `tester` is migrated to `petugas`; privileges and sessions stay. `autosnap_captchas` and `autosnap_evidence_screenshots` are unused and archived in `autosnap_archive` before drop.
+- **Account roles:** `autosnap_roles` contains the seeded Admin, Petugas, and Tester roles (IDs `admin`, `petugas`, and `qa_tester`). The five-role limit includes these system roles. Named role privileges are copied to members and service access is maintained through role and account grants. Legacy account role `tester` maps to `petugas`. `autosnap_captchas` and `autosnap_evidence_screenshots` are unused and archived in `autosnap_archive` before drop.
 - **Service behavior:** `service.data.capabilities` (see `backend/src/service-capabilities.ts`).
 
 ## Bundled JSON

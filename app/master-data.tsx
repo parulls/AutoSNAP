@@ -1,5 +1,7 @@
 "use client";
 
+import { navigateTabs } from "./tabs";
+import Button from "./button";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import DocumentationImport from "./documentation-import";
 import ConnectionForm from "./connection-form";
@@ -38,6 +40,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   const [serviceBaseline, setServiceBaseline] = useState("");
   const [discardServiceOpen, setDiscardServiceOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("updated_at_desc");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
@@ -70,7 +73,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   async function loadList() {
     setListBusy(true); setListError("");
     try {
-      const result = await api("listMasterData", { kind, page, pageSize, search }) as { items?: Item[]; total?: number };
+      const result = await api("listMasterData", { kind, page, pageSize, search, sort }) as { items?: Item[]; total?: number };
       setItems(Array.isArray(result.items) ? result.items as Item[] : []);
       setTotal(Number(result.total ?? 0));
     } catch (error) {
@@ -111,7 +114,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
     let active = true;
     const timer = window.setTimeout(() => {
       setListBusy(true);
-      void api("listMasterData", { kind, page, pageSize, search }).then((result) => {
+      void api("listMasterData", { kind, page, pageSize, search, sort }).then((result) => {
         if (!active) return;
         setItems(Array.isArray(result.items) ? result.items as Item[] : []);
         setTotal(Number(result.total ?? 0));
@@ -126,7 +129,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
       });
     }, 0);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [kind, page, pageSize, search, api]);
+  }, [kind, page, pageSize, search, sort, api]);
 
   useEffect(() => {
     let active = true;
@@ -309,11 +312,8 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   const providerName = providers.find((provider) => provider.id === serviceEditor?.providerId)?.name ?? detailProvider?.name ?? "Penyedia";
 
   return <section className="card master-card">
-    <div className="section-header master-toolbar">
-      <div><h2>Master Data</h2><p>Kelola identitas pengguna, konfigurasi Dev Site, dan Penyedia Client Simulator dari submodul masing-masing.</p></div>
-    </div>
     {importing && <DocumentationImport nested={!!detailSite} users={users} endpoint={importing.endpoint} service={importing.service} api={api} reload={async () => { await reload(); await loadList(); }} onClose={() => setImporting(null)} linkEnvironmentId={detailSite?.id} />}
-    <div className="tabs" role="tablist">{(Object.keys(labels) as Kind[]).map((key) => <button key={key} role="tab" aria-selected={kind === key} className={kind === key ? "active" : ""} onClick={() => { setKind(key); setEditing(null); setConnection(null); setServiceEditor(null); setDetailSiteId(""); setDetailProviderId(""); setSearch(""); setPage(1); }}>{labels[key]}</button>)}</div>
+    <div className="tabs" role="tablist" aria-label="Master Data" onKeyDown={navigateTabs}>{(Object.keys(labels) as Kind[]).map((key) => <button key={key} role="tab" tabIndex={kind === key ? 0 : -1} aria-selected={kind === key} className={kind === key ? "active" : ""} onClick={() => { setKind(key); setEditing(null); setConnection(null); setServiceEditor(null); setDetailSiteId(""); setDetailProviderId(""); setSearch(""); setPage(1); }}>{labels[key]}</button>)}</div>
     {kind === "api_service" && <ApiServiceManager api={api} setError={setError} setNotice={setNotice} />}
     {kind !== "api_service" && <>
     {kind === "dev_site" && !users.length && <p className="helper">Tambahkan User SNAP sebelum membuat Dev Site Client.</p>}
@@ -361,11 +361,18 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
       columns={columns}
       busy={listBusy}
       error={listError}
-      empty={kind === "endpoint" && total === 0 && search ? "Tidak ada Dev Site Endpoint yang cocok dengan pencarian." : "Belum ada data."}
+      empty={search ? `Tidak ada ${labels[kind]} yang cocok dengan pencarian.` : "Belum ada data."}
       hasRows={items.length > 0}
       search={
         <div className="toolbar-row">
           <label className="form-field grow"><span>Cari</span><input aria-label={`Cari ${labels[kind]}`} value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} placeholder="Nama atau detail" /></label>
+          <label className="form-field"><span>Urutan</span>
+            <select value={sort} onChange={event => { setPage(1); setSort(event.target.value); }}>
+              <option value="updated_at_desc">Terakhir diperbarui</option>
+              <option value="name_asc">Nama A–Z</option>
+              <option value="name_desc">Nama Z–A</option>
+            </select>
+          </label>
           <PageSizeSelect pageSize={pageSize} busy={listBusy || refreshing} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
           <IconButton action="refresh" disabled={refreshing || listBusy || busy} onClick={() => void refreshSubmodule()} title={refreshing ? "Memuat..." : `Refresh ${labels[kind]}`} aria-label={refreshing ? "Memuat" : `Refresh ${labels[kind]}`} />
           {canCreate && <IconButton action="add" tone="primary" disabled={addDisabled || refreshing} onClick={openAdd} label={`Tambah ${labels[kind]}`} title={`Tambah ${labels[kind]}`} aria-label={`Tambah ${labels[kind]}`} />}
@@ -447,7 +454,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
         </div>
         <p className="helper form-footnote">* wajib diisi</p>
       </div>
-      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={() => { setEditing(null); setModalError(""); }}>Batal</button><button className="primary-button" disabled={busy}>{busy ? "Menyimpan..." : "Simpan"}</button></div>
+      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={() => { setEditing(null); setModalError(""); }}>Batal</button><Button type="submit" busy={busy}>Simpan</Button></div>
     </form></div>}
 
     {serviceEditor && <div className="modal-backdrop nested" onClick={(event) => { if (event.target === event.currentTarget && !busy) requestCloseService(); }}><form className="card edit-modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="sim-service-title" onSubmit={saveService} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape" && !busy) { event.preventDefault(); requestCloseService(); } }}>
@@ -474,7 +481,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
         </div>
         <p className="helper form-footnote">* wajib diisi · Field kosong memakai default penyedia · History Testing tidak berubah</p>
       </div>
-      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={requestCloseService}>Batal</button><button className="primary-button" disabled={busy}>{busy ? "Menyimpan..." : "Simpan"}</button></div>
+      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={requestCloseService}>Batal</button><Button type="submit" busy={busy}>Simpan</Button></div>
     </form></div>}
     {discardServiceOpen && <div className="modal-backdrop confirm" onClick={(event) => { if (event.target === event.currentTarget) setDiscardServiceOpen(false); }}><div className="card edit-modal modal-md" role="dialog" aria-modal="true" aria-labelledby="discard-service-title" onClick={(event) => event.stopPropagation()}>
       <div className="modal-header"><ModalBackButton onClick={() => setDiscardServiceOpen(false)} /><div><h2 id="discard-service-title">Buang perubahan?</h2><p>Form API Service masih berisi data yang belum disimpan.</p></div><button type="button" className="close-button" aria-label="Tutup" onClick={() => setDiscardServiceOpen(false)}><UiIcon name="close" /></button></div>

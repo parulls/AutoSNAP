@@ -474,6 +474,17 @@ export function validateApiResponse(input: {
   return checks;
 }
 
+/** Scenario runs compare HTTP status only. A transport failure is not an HTTP result. */
+export function scenarioHttpChecks(expected: number | null, actual: number | null, transportError: string | null): WorkspaceCheck[] {
+  if (transportError || actual == null) return [
+    { name: "Koneksi", status: "failed", detail: transportError || "Request tidak menerima HTTP status." },
+    { name: "HTTP status", status: "not_executed", detail: "Tidak ada actual HTTP status, sehingga skenario tidak dapat dibandingkan." },
+  ];
+  if (expected == null) return [{ name: "HTTP status", status: "failed", detail: "Expected HTTP skenario tidak tersedia." }];
+  const passed = actual === expected;
+  return [{ name: "HTTP status", status: passed ? "passed" : "failed", detail: `Expected HTTP ${expected}; actual HTTP ${actual}.` }];
+}
+
 export function validationOutcome(checks: WorkspaceCheck[]): CheckStatus {
   if (checks.some(item => item.status === "failed")) return "failed";
   if (checks.some(item => item.status === "warning")) return "warning";
