@@ -1,5 +1,5 @@
 import Button from "./button";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import CopyButton from "./copy-button";
 import Tabs from "./tabs";
 import type { ParamField } from "./api-workspace";
@@ -19,8 +19,6 @@ export type ScenarioRun = {
   body: string;
   transportError: ApiTransportError | null;
 };
-const requestTabs = ["Params", "Authorization", "Headers", "Body", "Script", "Settings"] as const;
-type RequestTab = typeof requestTabs[number];
 type Draft = { params: Record<string, string>; values: Record<string, string>; dirty: Record<string, true>; body: string };
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -38,13 +36,11 @@ function verdict(status: string) {
 }
 
 export default function WorkspaceScenarios({
-  headers, parameters, authType, scripts, scenarios, bodyMode, bodyTemplate, active, sending, focusId, resetToken,
+  headers, parameters, scenarios, bodyMode, bodyTemplate, active, sending, focusId, resetToken,
   onRun, onError,
 }: {
   headers: WorkspaceHeader[];
   parameters: ParamField[];
-  authType: string;
-  scripts: { fn: string; header: string }[];
   scenarios: Scenario[];
   bodyMode: string;
   bodyTemplate: string;
@@ -55,15 +51,19 @@ export default function WorkspaceScenarios({
   onRun: (scenarioId: string, headerOverrides: Record<string, string>, params: Record<string, string>, body?: string) => Promise<Record<string, unknown>>;
   onError: (message: string) => void;
 }) {
-  const [openId, setOpenId] = useState(focusId || scenarios[0]?.id || "");
+  const [openId, setOpenId] = useState("");
   const [seenFocus, setSeenFocus] = useState(focusId);
   const [seenReset, setSeenReset] = useState(resetToken);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [runs, setRuns] = useState<Record<string, ScenarioRun>>({});
   const [responseTab, setResponseTab] = useState<Record<string, "header" | "body">>({});
-  const [requestTab, setRequestTab] = useState<RequestTab>(headers.length ? "Headers" : parameters.length ? "Params" : bodyMode !== "none" ? "Body" : "Headers");
   const [runningId, setRunningId] = useState("");
   const runLock = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const emptyDraft: Draft = { values: {}, dirty: {}, params: {}, body: bodyTemplate };
   if (focusId !== seenFocus) {
     setSeenFocus(focusId);
@@ -94,7 +94,9 @@ export default function WorkspaceScenarios({
     const draft = draftFor(scenario);
     const headerOverrides = Object.fromEntries(Object.entries(draft.dirty).map(([id]) => [id, draft.values[id] ?? ""]));
     try {
-      const response = await onRun(scenario.id, headerOverrides, draft.params, bodyMode === "none" ? undefined : draft.body);
+      const params = Object.fromEntries(parameters.map(param => [param.name, draft.params[param.name] ?? param.defaultValue ?? ""]));
+      const response = await onRun(scenario.id, headerOverrides, params, bodyMode === "none" ? undefined : draft.body);
+      if (!alive.current) return;
       const listed = Array.isArray(response.headerRows) ? response.headerRows.filter(object).map(row => ({ key: String(row.key ?? ""), value: String(row.value ?? "") })) : [];
       const rows = listed.length || !object(response.headers) ? listed : Object.entries(response.headers).map(([key, value]) => ({ key, value: String(value ?? "") }));
       setRuns(current => ({
@@ -111,13 +113,13 @@ export default function WorkspaceScenarios({
         },
       }));
     } catch (error) { onError((error as Error).message); }
-    finally { runLock.current = false; setRunningId(""); }
+    finally { runLock.current = false; if (alive.current) setRunningId(""); }
   }
 
   if (!scenarios.length) return <p className="empty-note">Service ini belum memiliki skenario. Tambahkan skenario di Master Data.</p>;
 
   return <div className="scenario-accordion">
-    {scenarios.map((scenario) => {
+    {scenarios.map((scenario, index) => {
       const open = openId === scenario.id;
       const draft = draftFor(scenario);
       const result = runs[scenario.id];
@@ -125,25 +127,15 @@ export default function WorkspaceScenarios({
       const tab = responseTab[scenario.id] ?? "header";
       return <section key={scenario.id} className={open ? "scenario-panel open" : "scenario-panel"}>
         <button type="button" className="scenario-panel-toggle" aria-expanded={open} onClick={() => setOpenId(open ? "" : scenario.id)}>
-          <span className="scenario-index"><UiIcon name="testing" size={14} /></span>
+          <span className="scenario-index">{index + 1}</span>
           <span className="scenario-panel-title"><strong>{scenario.name}</strong><small>Expected HTTP {scenario.httpStatus}</small></span>
           {!open && outcome && <span className={`status-badge ${outcome.tone}`}>{outcome.label}</span>}
           <UiIcon name="chevronDown" className="shrink-0 scenario-chevron" />
         </button>
         <div className="scenario-panel-body" inert={!open}><div>
           <div className="scenario-panel-content">
-            <Tabs label={`Request ${scenario.name}`} tabs={requestTabs} value={requestTab} onChange={setRequestTab}>
-              {requestTab === "Params" && (parameters.length ? <div className="scenario-header-grid">
-                {parameters.map(param => <label key={`${param.in}-${param.name}`} className="form-field">
-                  <span>{param.name}{param.required ? " *" : ""}</span>
-                  <input readOnly={!param.editable} required={param.required} value={draft.params[param.name] ?? param.defaultValue}
-                    onChange={event => { const value = event.target.value; setDrafts(current => ({ ...current, [scenario.id]: { ...draft, params: { ...draft.params, [param.name]: value } } })); }} />
-                  <small className="helper">{param.in} · {param.dataType}{param.description && ` · ${param.description}`}</small>
-                </label>)}</div> : <p className="helper">Tidak ada parameter path atau query.</p>)}
-              {requestTab === "Authorization" && <p>Metode otorisasi <strong>{authType === "none" ? "Tanpa otorisasi" : authType}</strong></p>}
-              {requestTab === "Script" && (scripts.length ? <ul>{scripts.map((script, i) => <li key={i}><code>{script.fn}</code> → {script.header}</li>)}</ul> : <p className="helper">Tidak ada fungsi prarequest yang dikonfigurasi.</p>)}
-              {requestTab === "Settings" && <dl className="expected-result"><dt>Expected HTTP</dt><dd>{scenario.httpStatus || "—"}</dd>{scenario.description && <><dt>Deskripsi</dt><dd>{scenario.description}</dd></>}</dl>}
-              {requestTab === "Headers" && <section>
+            <section>
+              <h3>Request header</h3>
               {headers.length ? <div className="scenario-header-grid">
                 {headers.map(header => <label key={header.id} className="form-field">
                   <span>{header.name}</span>
@@ -151,14 +143,24 @@ export default function WorkspaceScenarios({
                   <input type={header.sensitive ? "password" : "text"} aria-label={header.name} value={shown(scenario, header, draft)} placeholder={header.sensitive && header.configured && !scenario.values ? "Rahasia tersimpan" : "Kosong"} autoComplete="off" spellCheck={false} onChange={event => change(scenario, header.id, event.target.value)} />
                 </label>)}
               </div> : <p className="helper">Service ini tidak memiliki request header.</p>}
+            </section>
+            {parameters.length > 0 && <section>
+              <h3>Parameter URL</h3>
+              <div className="scenario-header-grid">
+                {parameters.map(param => <label key={`${param.in}-${param.name}`} className="form-field">
+                  <span>{param.name}{param.required ? " *" : ""}</span>
+                  <input aria-label={param.name} readOnly={!param.editable} required={param.required} value={draft.params[param.name] ?? param.defaultValue ?? ""}
+                    onChange={event => { const value = event.target.value; setDrafts(current => { const previous = current[scenario.id] ?? emptyDraft; return { ...current, [scenario.id]: { ...previous, params: { ...previous.params, [param.name]: value } } }; }); }} />
+                  <small className="helper">{param.in === "path" ? "Path" : "Query"}{param.description ? ` · ${param.description}` : ""}</small>
+                </label>)}
+              </div>
             </section>}
-            {requestTab === "Body" && (bodyMode === "none" ? <p className="helper">Request ini tidak menggunakan body.</p> : <label className="form-field">
+            {bodyMode !== "none" && <label className="form-field">
               <span>Body</span>
               <textarea className="json-editor" spellCheck={false} aria-label={`Body ${scenario.name}`} value={draft.body} onChange={event => { const value = event.target.value; setDrafts(current => ({ ...current, [scenario.id]: { ...(current[scenario.id] ?? emptyDraft), body: value } })); }} />
-            </label>)}
-            </Tabs>
+            </label>}
             <div className="inline-actions scenario-actions">
-              <button type="button" className="secondary-button" disabled={sending} onClick={() => setDrafts(current => { const next = { ...current }; delete next[scenario.id]; return next; })}>Reset</button>
+              <Button variant="secondary" aria-label={`Reset ke nilai bawaan ${scenario.name}`} disabled={sending} onClick={() => setDrafts(current => { const next = { ...current }; delete next[scenario.id]; return next; })}><UiIcon name="refresh" />Reset ke nilai bawaan</Button>
               <Button aria-label={`Jalankan ${scenario.name}`} busy={runningId === scenario.id} disabled={sending || !active} onClick={() => void run(scenario)}><UiIcon name="testing" />Jalankan</Button>
             </div>
             {result && <section className="scenario-result" aria-live="polite">
@@ -166,7 +168,7 @@ export default function WorkspaceScenarios({
                 <span className={`status-badge ${outcome?.tone ?? ""}`}>{outcome?.label}</span>
                 <span>Waktu <strong>{result.durationMs} ms</strong></span>
                 <span>Ukuran <strong>{result.responseBytes} B</strong></span>
-                {result.httpStatus !== null && <span>HTTP <strong>{result.httpStatus}</strong></span>}{result.status === "FAILED" && <span>Expected HTTP {result.expectedHttpStatus ?? "—"}</span>}
+                {result.status === "FAILED" && <span>Expected HTTP {result.expectedHttpStatus ?? "—"} · Actual HTTP {result.httpStatus ?? "—"}</span>}
               </div>
               {result.transportError && <p className="form-error" role="alert">{result.transportError.title}. {result.transportError.message}</p>}
               <Tabs label={`Response ${scenario.name}`} tabs={["Response Header", "Response Body"] as const}

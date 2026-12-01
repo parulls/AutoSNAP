@@ -208,9 +208,9 @@ Tabel menyediakan gulir horizontal di dalam panel. `DataTable` menampilkan skele
 
 ## Editor pengujian
 
-Katalog service dan editor berada berdampingan pada layar lebar. Di bawah 1001 px, katalog berada di atas editor. Field mengikuti definisi service yang diterima operator. Params dan Headers menyimpan perubahan per skenario. Authorization, Script, dan Settings menampilkan konfigurasi efektif yang tersedia untuk operator.
+Katalog service dan editor berada berdampingan pada layar lebar. Di bawah 1001 px, katalog berada di atas editor. Method dan endpoint service ditampilkan sekali. Setiap skenario adalah panel yang dapat dibuka. Panel menampilkan nilai header dari Master Data, parameter URL bila service memilikinya, dan body bila service mengirim body. Perubahan pada panel hanya berlaku untuk eksekusi itu.
 
-Ringkasan respons berisi hasil, waktu, ukuran, dan HTTP jika tersedia. Tab header menampilkan pasangan key/value. Tab body menampilkan JSON yang diformat atau teks mentah serta kontrol salin. Bila ruang editor cukup lebar, request dan hasil berada berdampingan.
+Ringkasan respons berisi hasil, waktu, dan ukuran. Perbandingan Expected HTTP dan Actual HTTP muncul bila hasil tidak sesuai. Tab header menampilkan pasangan key/value. Tab body menampilkan JSON yang diformat atau teks mentah serta kontrol salin. Bila ruang editor cukup lebar, request dan hasil berada berdampingan.
 
 ## Interaksi dan aksesibilitas
 

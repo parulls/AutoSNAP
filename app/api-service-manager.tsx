@@ -90,7 +90,9 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
   const [detail, setDetail] = useState<ServiceRow | null>(null);
   const [editorError, setEditorError] = useState("");
   const [editor, setEditor] = useState<ServiceRow | "new" | null>(null);
-  const [tab, setTab] = useState<"Request Header" | "Body" | "Skenario">("Request Header");
+  const [tab, setTab] = useState<"Request Header" | "Request Body" | "Skenario">("Request Header");
+  const [editingHeader, setEditingHeader] = useState<string | null>(null);
+  const [scenarioError, setScenarioError] = useState("");
   const [scenarioEditor, setScenarioEditor] = useState<{ id: string | null; draft: ScenarioDraft } | null>(null);
   const [info, setInfo] = useState({ code: "", name: "", description: "", category: "", method: "POST", endpoint: "", active: true });
   const [config, setConfig] = useState<ServiceConfig>(emptyConfig());
@@ -114,7 +116,9 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
     setEditorError("");
     setEditor(row);
     setTab("Request Header");
+    setEditingHeader(null);
     setScenarioEditor(null);
+    setScenarioError("");
     setInfo(row === "new" ? { code: "", name: "", description: "", category: "", method: "POST", endpoint: "", active: true } : { code: row.code, name: row.name, description: row.description, category: row.category, method: row.method, endpoint: row.endpoint, active: row.active });
     setConfig(row === "new" ? emptyConfig() : fromRow(row));
   }
@@ -176,7 +180,9 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
     return config.headers.filter(row => row.name.trim()).map(row => ({ id: row.id, name: row.name.trim(), description: row.description.trim() }));
   }
   function addHeader() {
-    setConfig({ ...config, headers: [...config.headers, { id: crypto.randomUUID(), name: "", description: "", value: "", required: false, editable: true, sensitive: false }] });
+    const id = crypto.randomUUID();
+    setEditingHeader(id);
+    setConfig({ ...config, headers: [...config.headers, { id, name: "", description: "", value: "", required: false, editable: true, sensitive: false }] });
   }
   function updateHeader(id: string, patch: Partial<HeaderDraft>) {
     setConfig({ ...config, headers: config.headers.map(row => row.id === id ? { ...row, ...patch } : row) });
@@ -202,8 +208,8 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
     const name = scenarioEditor.draft.name.trim();
     const statusText = scenarioEditor.draft.httpStatus.trim();
     const status = Number(statusText);
-    if (!name) { setEditorError("Nama skenario wajib diisi."); return; }
-    if (!/^\d{3}$/.test(statusText) || status < 100 || status > 599) { setEditorError("Expected HTTP harus 100–599."); return; }
+    if (!name) { setScenarioError("Nama skenario wajib diisi."); return; }
+    if (!/^\d{3}$/.test(statusText) || status < 100 || status > 599) { setScenarioError("Expected HTTP harus 100–599."); return; }
     const values = Object.fromEntries(Object.entries(scenarioEditor.draft.values).filter(([, value]) => value.trim()));
     const next = { id: scenarioEditor.id ?? crypto.randomUUID(), name, httpStatus: status, values };
     setConfig({
@@ -216,6 +222,7 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
       },
     });
     setEditorError("");
+    setScenarioError("");
     setScenarioEditor(null);
   }
 
@@ -256,24 +263,32 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
         <label className="check-row compact"><input type="checkbox" checked={info.active} onChange={event => setInfo({ ...info, active: event.target.checked })} /><span>Aktif</span></label>
       </div>
       <p className="helper form-footnote">* wajib diisi</p>
-      <div className="tabs service-editor-tabs" role="tablist" onKeyDown={navigateTabs} aria-label="Konfigurasi service">{(["Request Header", "Body", "Skenario"] as const).map(item => <button key={item} type="button" role="tab" tabIndex={tab === item ? 0 : -1} aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item}</button>)}</div>
+      <div className="tabs service-editor-tabs" role="tablist" onKeyDown={navigateTabs} aria-label="Konfigurasi service">{(["Request Header", "Request Body", "Skenario"] as const).map(item => <button key={item} type="button" role="tab" tabIndex={tab === item ? 0 : -1} aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item}</button>)}</div>
       {tab === "Request Header" && <div className="service-header-editor">
         <div className="table-wrap">
           <table>
             <thead><tr><th>Nama parameter</th><th>Deskripsi</th><th>Aksi</th></tr></thead>
             <tbody>
               {config.headers.map(row => <tr key={row.id}>
-                <td><input aria-label="Nama parameter" required value={row.name} placeholder="Authorization" onChange={event => updateHeader(row.id, { name: event.target.value })} /></td>
-                <td><input aria-label={`Deskripsi ${row.name || "parameter"}`} value={row.description} placeholder="Opsional" onChange={event => updateHeader(row.id, { description: event.target.value })} /></td>
-                <td><IconButton action="delete" tone="danger" label={`Hapus parameter ${row.name || ""}`} onClick={() => removeHeader(row)} /></td>
+                {editingHeader === row.id ? <>
+                  <td><input aria-label="Nama parameter" required autoFocus value={row.name} placeholder="Authorization" onChange={event => updateHeader(row.id, { name: event.target.value })} /></td>
+                  <td><input aria-label={`Deskripsi ${row.name || "parameter"}`} value={row.description} placeholder="Opsional" onChange={event => updateHeader(row.id, { description: event.target.value })} /></td>
+                </> : <>
+                  <td>{row.name || "—"}</td>
+                  <td>{row.description || "—"}</td>
+                </>}
+                <td><div className="inline-actions">
+                  <IconButton action="edit" label={`Edit parameter ${row.name || ""}`} onClick={() => setEditingHeader(row.id)} />
+                  <IconButton action="delete" tone="danger" label={`Hapus parameter ${row.name || ""}`} onClick={() => removeHeader(row)} />
+                </div></td>
               </tr>)}
             </tbody>
           </table>
           {!config.headers.length && <p className="empty-note">Belum ada request header.</p>}
         </div>
-        <IconButton action="add" tone="primary" label="Tambah parameter" onClick={addHeader} />
+        <Button variant="secondary" onClick={addHeader}>Tambah parameter</Button>
       </div>}
-      {tab === "Body" && <div className="form-grid">
+      {tab === "Request Body" && <div className="form-grid">
         <label className="form-field"><span>Jenis</span><select aria-label="Jenis body" value={config.body.mode} onChange={event => setConfig({ ...config, body: { ...config.body, mode: event.target.value } })}><option value="none">Tidak ada</option><option value="json">JSON</option><option value="raw">Raw</option></select></label>
         {config.body.mode !== "none" && <OptionalFields title="Template dan aturan body">
         <label className="form-field wide"><span>Template</span><textarea className="json-editor" spellCheck={false} value={config.body.template} onChange={event => setConfig({ ...config, body: { ...config.body, template: event.target.value } })} /></label>
@@ -282,12 +297,13 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
         </OptionalFields>}
       </div>}
       {tab === "Skenario" && <div className="service-scenario-editor">
-        <ScenarioTable rows={config.response.scenarios} onEdit={row => setScenarioEditor({ id: row.id, draft: scenarioDraftFrom(row, namedHeaders()) })} onDelete={row => setConfig({ ...config, response: { ...config.response, scenarios: config.response.scenarios.filter(item => item.id !== row.id) } })} />
-        <IconButton action="add" tone="primary" label="Tambah skenario" onClick={() => { if (config.headers.some(row => !row.name.trim())) { setEditorError("Isi nama parameter header sebelum menambah skenario."); return; } setEditorError(""); setScenarioEditor({ id: null, draft: emptyScenarioDraft(namedHeaders()) }); }} />
+        <ScenarioTable rows={config.response.scenarios} onEdit={row => { setScenarioError(""); setScenarioEditor({ id: row.id, draft: scenarioDraftFrom(row, namedHeaders()) }); }} onDelete={row => { if (!window.confirm(`Hapus skenario ${row.name || ""}?`)) return; setConfig({ ...config, response: { ...config.response, scenarios: config.response.scenarios.filter(item => item.id !== row.id) } }); }} />
+        <Button onClick={() => { if (config.headers.some(row => !row.name.trim())) { setEditorError("Isi nama parameter header sebelum menambah skenario."); return; } setEditorError(""); setScenarioError(""); setScenarioEditor({ id: null, draft: emptyScenarioDraft(namedHeaders()) }); }}>Tambah skenario</Button>
       </div>}
     </AppModal>
     <AppModal open={!!scenarioEditor} layer="nested" labelledBy="scenario-form-title" title={scenarioEditor?.id ? "Edit skenario" : "Tambah skenario"} onClose={() => setScenarioEditor(null)} size="lg" className="scenario-editor-modal" footer={<><button type="button" className="secondary-button" onClick={() => setScenarioEditor(null)}>Batal</button><button type="button" className="primary-button" onClick={commitScenario}>Simpan</button></>}>
-      {scenarioEditor && <ScenarioForm headers={namedHeaders()} value={scenarioEditor.draft} onChange={draft => setScenarioEditor({ ...scenarioEditor, draft })} />}
+      {scenarioError && <p className="form-error" role="alert">{scenarioError}</p>}
+      {scenarioEditor && <ScenarioForm headers={namedHeaders()} value={scenarioEditor.draft} onChange={draft => { setScenarioError(""); setScenarioEditor({ ...scenarioEditor, draft }); }} />}
     </AppModal>
     <ApiServiceImportModal open={importOpen} api={api} onClose={() => setImportOpen(false)} onImported={load} />
   </div>;

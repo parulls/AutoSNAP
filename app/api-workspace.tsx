@@ -209,7 +209,7 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice, foc
           <code className="endpoint-value">{selected.endpoint}</code>
         </div>
         {!selected.active && <p className="form-error" role="status">Service sudah ditetapkan ke akun ini, tetapi belum dapat dijalankan sampai Admin mengaktifkannya.</p>}
-        <WorkspaceScenarios key={selected.id} parameters={selected.parameters} authType={selected.authType} scripts={selected.scripts} headers={selected.headerDefinitions ?? []} scenarios={selected.response.scenarios ?? []} bodyMode={selected.body.mode} bodyTemplate={selected.body.template} active={selected.active} sending={sending} focusId={focusScenario} resetToken={resetToken} onRun={runScenario} onError={setError} />
+        <WorkspaceScenarios key={selected.id} parameters={selected.parameters} headers={selected.headerDefinitions ?? []} scenarios={selected.response.scenarios ?? []} bodyMode={selected.body.mode} bodyTemplate={selected.body.template} active={selected.active} sending={sending} focusId={focusScenario} resetToken={resetToken} onRun={runScenario} onError={setError} />
       </div>}
       {tab === "History" && <div>
         <div className="section-header"><div><h3>History</h3><p>{historyView.total} hasil</p></div><HistoryToolbar query={historySearch} onQuery={value => { setHistorySearch(value); setHistoryOffset(0); }} placeholder="Cari service atau endpoint" /></div>

@@ -53,7 +53,7 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
     await page.getByRole("tab", { name: "Service API Workspace", exact: true }).click();
     await page.getByRole("button", { name: "Tambah service", exact: true }).click();
     const editor = page.getByRole("dialog", { name: "Service baru" });
-    assert.deepEqual(await editor.getByRole("tab").allTextContents(), ["Request Header", "Body", "Skenario"]);
+    assert.deepEqual(await editor.getByRole("tab").allTextContents(), ["Request Header", "Request Body", "Skenario"]);
     await editor.getByLabel("Nama *", { exact: true }).fill("Balance Inquiry");
     await editor.getByLabel("Kode *", { exact: true }).fill("balance");
     await editor.getByLabel("Endpoint *", { exact: true }).fill("https://example.test/balance");
@@ -104,13 +104,8 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
     await dialog.getByText(scenario.name, { exact: true }).waitFor();
     await dialog.getByRole("button", { name: "Gunakan skenario", exact: true }).click();
     await page.locator(".scenario-panel-toggle", { hasText: "Account inactive" }).waitFor();
-    const requestTabs = page.getByRole("tablist", { name: "Request Account inactive" });
-    await requestTabs.getByRole("tab", { name: "Params" }).click();
-    await page.getByRole("textbox", { name: /channel/i }).fill("mobile");
-    await requestTabs.getByRole("tab", { name: "Params" }).focus();
-    await page.keyboard.press("ArrowRight");
-    assert.equal(await requestTabs.getByRole("tab", { name: "Authorization" }).getAttribute("aria-selected"), "true");
-    await requestTabs.getByRole("tab", { name: "Body" }).click();
+    assert.equal(await page.getByRole("tab", { name: "Authorization", exact: true }).count(), 0);
+    await page.getByRole("textbox", { name: "channel", exact: true }).fill("mobile");
     await page.getByLabel("Body Account inactive").fill('{"accountNo":"example"}');
     await page.getByRole("tab", { name: "History", exact: true }).click();
     await page.getByRole("tab", { name: "Request", exact: true }).click();
