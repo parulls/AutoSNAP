@@ -3,6 +3,7 @@
 import { navigateTabs } from "./tabs";
 import Button from "./button";
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import EndpointDocumentation from "./endpoint-documentation";
 import DocumentationImport from "./documentation-import";
 import ConnectionForm from "./connection-form";
 import DevSiteClientDetail from "./dev-site-client-detail";
@@ -15,19 +16,19 @@ import UiIcon from "./ui-icon";
 import IconButton from "./icon-button";
 import DataTable from "./data-table";
 import PaginationBar, { PageSizeSelect } from "./pagination-bar";
-import OptionalFields from "./optional-fields";
+import CredentialProfileFields, { presentCredential } from "./credential-profile-fields";
 import ApiServiceManager from "./api-service-manager";
 import ModalBackButton from "./modal-back";
 
 type Kind = "snap_user" | "dev_site" | "endpoint" | "sim_provider" | "api_service";
-const labels: Record<Kind, string> = { snap_user: "User SNAP", dev_site: "Dev Site Client", endpoint: "Dev Site Endpoint", sim_provider: "Penyedia Client Simulator", api_service: "Service API Workspace" };
+const labels: Record<Kind, string> = { snap_user: "User SNAP", dev_site: "Dev Site Client", endpoint: "Dev Site Endpoint", sim_provider: "Penyedia Client Simulator", api_service: "API Workspace" };
 const value = (item: Item | undefined, key: string) => String(item?.data[key] ?? "");
-const asObject = (entry: unknown): entry is Record<string, unknown> => !!entry && typeof entry === "object" && !Array.isArray(entry);
 
 export default function MasterData({ state, api, reload, setError, setNotice, initialKind = "snap_user", initialProviderId = "" }: { state: State; api: Api; reload: () => Promise<void>; setError: (s: string) => void; setNotice: (s: string) => void; initialKind?: Kind; initialProviderId?: string }) {
   const [kind, setKind] = useState<Kind>(initialKind);
   const [editing, setEditing] = useState<Item | "new" | null>(null);
   const [connection, setConnection] = useState<Item | "new" | null>(null);
+  const [documentedEndpoint, setDocumentedEndpoint] = useState<Item | null>(null);
   const [detailSiteId, setDetailSiteId] = useState("");
   const [detailProviderId, setDetailProviderId] = useState(initialProviderId);
   const [serviceReloadToken, setServiceReloadToken] = useState(0);
@@ -50,7 +51,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   const [listError, setListError] = useState("");
   const [pendingDelete, setPendingDelete] = useState<Item | null>(null);
   const [refProviders, setRefProviders] = useState<Item[]>([]);
-  const [refServices, setRefServices] = useState<Item[]>([]);
+
   const [detailSite, setDetailSite] = useState<Item | null>(null);
   const [detailProvider, setDetailProvider] = useState<Item | null>(null);
 
@@ -59,15 +60,11 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   const canMutate = canCreate || canUpdate;
   const users = state.records.filter((x) => x.kind === "snap_user");
   const providers = refProviders.length ? refProviders : state.records.filter((x) => x.kind === "sim_provider");
-  const services = refServices.length ? refServices : state.records.filter((x) => x.kind === "service");
+  const services = state.records.filter(x => x.kind === "service");
 
   const loadRefs = useCallback(async () => {
-    const [providerRes, serviceRes] = await Promise.all([
-      api("listMasterData", { kind: "sim_provider", page: 1, pageSize: 50, options: true, optionLimit: 200 }),
-      api("listMasterData", { kind: "service", page: 1, pageSize: 50, options: true, optionLimit: 200 }),
-    ]);
+    const providerRes = await api("listMasterData", { kind: "sim_provider", page: 1, pageSize: 50, options: true, optionLimit: 200 });
     setRefProviders(Array.isArray(providerRes.items) ? providerRes.items as Item[] : []);
-    setRefServices(Array.isArray(serviceRes.items) ? serviceRes.items as Item[] : []);
   }, [api]);
 
   async function loadList() {
@@ -134,7 +131,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   useEffect(() => {
     let active = true;
     const timer = window.setTimeout(() => {
-      void loadRefs().catch(() => { if (active) { setRefProviders([]); setRefServices([]); } });
+      void loadRefs().catch(() => { if (active) setRefProviders([]); });
     }, 0);
     return () => { active = false; window.clearTimeout(timer); };
   }, [loadRefs]);
@@ -186,38 +183,10 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   function open(item: Item | null) {
     setEditing(item ?? "new"); setModalError(""); setError("");
     if (kind === "sim_provider") {
-      const toPath = (raw: unknown, base: string) => {
-        const text = String(raw ?? "").trim();
-        if (!text || !/^https?:\/\//i.test(text)) return text;
-        try {
-          const absolute = new URL(text);
-          const baseUrl = base ? new URL(base) : null;
-          if (baseUrl && absolute.origin === baseUrl.origin) {
-            const prefix = baseUrl.pathname.replace(/\/$/, "") || "";
-            const full = absolute.pathname + (absolute.search || "");
-            if (prefix && prefix !== "/" && (full === prefix || full.startsWith(`${prefix}/`))) {
-              const rest = full.slice(prefix.length) || "/";
-              return rest.startsWith("/") ? rest : `/${rest}`;
-            }
-            return full || "/";
-          }
-          return absolute.pathname + (absolute.search || "");
-        } catch { return text; }
-      };
-      const data = item ? (() => {
-        const base = String(item.data.baseUrl ?? "");
-        const clientId = String(item.data.clientId ?? item.data.clientKey ?? "");
-        const next: Record<string, unknown> = { ...item.data, clientId, clientSecret: "", privateKey: "", signatureAuthPrivateKey: "", accessTokenUrl: toPath(item.data.accessTokenUrl, base), signatureAccessTokenUrl: toPath(item.data.signatureAccessTokenUrl, base), signatureServiceUrl: toPath(item.data.signatureServiceUrl, base) };
-        if (String(next.signatureAccessTokenMode ?? "") === "NONE") next.signatureAccessTokenMode = "FUNCTION";
-        if (String(next.signatureServiceMode ?? "") === "NONE") next.signatureServiceMode = "FUNCTION";
-        delete next.clientKey;
-        delete next.allowPrivateKeyToSigner;
-        return next;
-      })() : { baseUrl: "", clientId: "", clientSecret: "", privateKey: "", signatureAuthPrivateKey: "", accessTokenUrl: "/api/v1.0/access-token/b2b", signatureAccessTokenMode: "FUNCTION", signatureServiceMode: "FUNCTION", rsaEncoding: "base64", hmacEncoding: "base64", timestampConfig: { offsetMinutes: 420, includeMillis: false }, channelId: "", deviceId: "", partnerId: "", origin: "", ipAddress: "", latitude: "", longitude: "" };
-      setDraft({ name: item?.name ?? "", parentId: "", data });
+      setDraft({ name: item?.name ?? "", parentId: "", data: presentCredential(item?.data ?? null) });
       return;
     }
-    setDraft(item ? { name: item.name, parentId: item.parentId ?? "", data: { ...item.data, email: value(item, "email") || value(item, "username"), password: "" } } : { name: "", parentId: "", data: { email: "", password: "" } });
+    setDraft(item ? { name: item.name, parentId: item.parentId ?? "", data: kind === "snap_user" ? { email: value(item, "email") || value(item, "username"), password: "" } : { ...item.data } } : { name: "", parentId: "", data: { email: "", password: "" } });
   }
 
   const patch = (key: string, entry: string | boolean | Record<string, unknown>) => setDraft((old) => ({ ...old, data: { ...old.data, [key]: entry } }));
@@ -296,22 +265,14 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   const selectedClient = selectedRecord?.kind === "client" ? selectedRecord : client;
   const owner = users.find((x) => x.id === value(selectedSite, "defaultUserId"));
   const field = (key: string, label: string, multiline = false, secret = false, maxLength?: number) => <label className={`form-field${multiline ? " wide" : ""}`}><span>{label}</span>{multiline ? <textarea rows={6} required={label.endsWith("*")} spellCheck={false} value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} /> : secret ? <PasswordInput required={label.endsWith("*")} autoComplete="off" value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} /> : <input required={label.endsWith("*")} maxLength={maxLength} type={key === "email" ? "email" : "text"} autoComplete="off" value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} />}</label>;
-  const ts = asObject(draft.data.timestampConfig) ? draft.data.timestampConfig as { offsetMinutes?: number; includeMillis?: boolean } : { offsetMinutes: 420, includeMillis: false };
-  const accessMode = String(draft.data.signatureAccessTokenMode ?? "FUNCTION") === "NONE" ? "FUNCTION" : String(draft.data.signatureAccessTokenMode ?? "FUNCTION");
-  const serviceMode = String(draft.data.signatureServiceMode ?? "FUNCTION") === "NONE" ? "FUNCTION" : String(draft.data.signatureServiceMode ?? "FUNCTION");
-  const needsSecret = serviceMode === "FUNCTION" || serviceMode === "HIT_API";
-  const hasSaved = (key: string) => editing && editing !== "new" && Boolean(editing.data[key]);
-  const keyField = accessMode === "FUNCTION" ? "privateKey" : "signatureAuthPrivateKey";
-  const endpointField = (key: string, label: string, placeholder: string) =>
-    <label className="form-field"><span>{label}</span>
-      <input required={label.includes("*")} spellCheck={false} autoComplete="off" placeholder={placeholder} value={String(draft.data[key] ?? "")} onChange={(e) => patch(key, e.target.value)} />
-    </label>;
+  const hasSaved = (key: string) => Boolean(editing && editing !== "new" && editing.data[key]);
 
   const addDisabled = busy || ((kind === "dev_site" || kind === "endpoint") && !users.length);
   const columns = ["NAMA", "DETAIL", "DIPERBARUI", ...(canMutate ? ["AKSI"] : [])];
   const providerName = providers.find((provider) => provider.id === serviceEditor?.providerId)?.name ?? detailProvider?.name ?? "Penyedia";
 
   return <section className="card master-card">
+    {documentedEndpoint && <EndpointDocumentation endpoint={documentedEndpoint} services={services.filter(item => item.parentId === documentedEndpoint.id)} onClose={() => setDocumentedEndpoint(null)} />}
     {importing && <DocumentationImport nested={!!detailSite} users={users} endpoint={importing.endpoint} service={importing.service} api={api} reload={async () => { await reload(); await loadList(); }} onClose={() => setImporting(null)} linkEnvironmentId={detailSite?.id} />}
     <div className="tabs" role="tablist" aria-label="Master Data" onKeyDown={navigateTabs}>{(Object.keys(labels) as Kind[]).map((key) => <button key={key} role="tab" tabIndex={kind === key ? 0 : -1} aria-selected={kind === key} className={kind === key ? "active" : ""} onClick={() => { setKind(key); setEditing(null); setConnection(null); setServiceEditor(null); setDetailSiteId(""); setDetailProviderId(""); setSearch(""); setPage(1); }}>{labels[key]}</button>)}</div>
     {kind === "api_service" && <ApiServiceManager api={api} setError={setError} setNotice={setNotice} />}
@@ -387,10 +348,11 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
         const linkedSim = state.records.filter((x) => x.kind === "sim_service" && x.parentId === item.id);
         return <tr key={item.id}>
           <td><strong>{item.name}</strong>{incomplete && <span className="cell-caption">Belum dilengkapi</span>}</td>
-          <td className="detail-cell">{kind === "snap_user" ? (value(item, "email") || "—") : kind === "dev_site" ? <>{incomplete ? "Pilih Lengkapi untuk menghubungkan User SNAP" : users.find((x) => x.id === value(item, "defaultUserId"))?.name ?? "—"}<span className="cell-caption">{[incomplete ? "Client tersimpan" : "ASPI Sandbox", fieldOf(siteClient, "channelId") && `CHANNEL-ID ${fieldOf(siteClient, "channelId")}`, fieldOf(siteClient, "deviceId") && `X-DEVICE-ID ${fieldOf(siteClient, "deviceId")}`].filter(Boolean).join(" · ")}</span></> : kind === "sim_provider" ? <>{value(item, "baseUrl") || "—"}<span className="cell-caption">{[value(item, "channelId") && `CHANNEL-ID ${value(item, "channelId")}`, value(item, "deviceId") && `X-DEVICE-ID ${value(item, "deviceId")}`, value(item, "partnerId") && `X-PARTNER-ID ${value(item, "partnerId")}`].filter(Boolean).join(" · ") || "Header identitas belum diisi"}</span><span className="cell-caption">AT {String(item.data.signatureAccessTokenMode ?? "FUNCTION")} · SVC {String(item.data.signatureServiceMode ?? "FUNCTION")} · {linkedSim.length} service</span></> : <>{[value(item, "method"), value(item, "path")].filter(Boolean).join(" ") || "—"}<span className="cell-caption">{value(item, "portalUrl") || "URL Aplikasi Pengujian belum diisi"}</span><span className="cell-caption">{linkedServices.map((service) => service.name).join(" · ") || "Belum ada konfigurasi layanan"}</span></>}</td>
+          <td className="detail-cell">{kind === "snap_user" ? (value(item, "email") || "-") : kind === "dev_site" ? <>{incomplete ? "Pilih Lengkapi untuk menghubungkan User SNAP" : users.find((x) => x.id === value(item, "defaultUserId"))?.name ?? "-"}<span className="cell-caption">{[incomplete ? "Client tersimpan" : "ASPI Sandbox", fieldOf(siteClient, "channelId") && `CHANNEL-ID ${fieldOf(siteClient, "channelId")}`, fieldOf(siteClient, "deviceId") && `X-DEVICE-ID ${fieldOf(siteClient, "deviceId")}`].filter(Boolean).join(" · ")}</span></> : kind === "sim_provider" ? <>{value(item, "baseUrl") || "-"}<span className="cell-caption">{[value(item, "channelId") && `CHANNEL-ID ${value(item, "channelId")}`, value(item, "deviceId") && `X-DEVICE-ID ${value(item, "deviceId")}`, value(item, "partnerId") && `X-PARTNER-ID ${value(item, "partnerId")}`].filter(Boolean).join(" · ") || "Header identitas belum diisi"}</span><span className="cell-caption">AT {String(item.data.signatureAccessTokenMode ?? "FUNCTION")} · SVC {String(item.data.signatureServiceMode ?? "FUNCTION")} · {linkedSim.length} service</span></> : <>{[value(item, "method"), value(item, "path")].filter(Boolean).join(" ") || "-"}<span className="cell-caption">{value(item, "portalUrl") || "URL Aplikasi Pengujian belum diisi"}</span><span className="cell-caption">{linkedServices.map((service) => service.name).join(" · ") || "Belum ada konfigurasi layanan"}</span></>}</td>
           <td>{new Date(item.updatedAt).toLocaleDateString("id-ID")}</td>
           {canMutate && <td><div className="inline-actions">
             {kind === "dev_site" && !incomplete && <IconButton action="detail" disabled={busy} onClick={() => setDetailSiteId(item.id)} />}
+            {kind === "endpoint" && <IconButton action="detail" label={`Detail ${item.name}`} title="Detail dokumentasi endpoint" onClick={() => setDocumentedEndpoint(item)} />}
             {kind === "sim_provider" && <IconButton action="detail" disabled={busy} onClick={() => setDetailProviderId(item.id)} />}
             {kind === "endpoint"
               ? linkedServices.length > 1
@@ -419,38 +381,8 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
         {modalError && <div className="form-error" role="alert">{modalError}</div>}
         <div className="form-grid">
           <label className="form-field"><span>Nama *</span><input required maxLength={120} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
-          {kind === "snap_user" && <OptionalFields title="Identitas dan akses portal">{field("displayUsername", "Username User SNAP")}{field("email", "Email SNAP")}{field("password", "Password SNAP", false, true)}</OptionalFields>}
-          {kind === "sim_provider" && <>
-            {field("baseUrl", "Base URL (HTTPS) *")}
-            {field("clientId", "Client ID *")}
-            {field("clientSecret", !hasSaved("clientSecret") && needsSecret ? "Client Secret *" : "Client Secret", false, true)}
-            {field("partnerId", "X-PARTNER-ID *")}
-            {field("channelId", "CHANNEL-ID *", false, false, 5)}
-            {field("deviceId", "X-DEVICE-ID *")}
-            <div className="signing-pair wide">
-              <label className="form-field"><span>Mode Signature Authentication *</span><select required value={accessMode} onChange={(e) => patch("signatureAccessTokenMode", e.target.value)}><option value="FUNCTION">Function</option><option value="HIT_API">Hit API</option></select></label>
-              {accessMode === "HIT_API" && endpointField("signatureAccessTokenUrl", "Endpoint Signature Authentication *", "/api/v1.0.0/utilities/signature-auth")}
-              {accessMode === "FUNCTION"
-                ? field("privateKey", `Private Key PEM${hasSaved("privateKey") ? " (tersimpan)" : " *"}`, true)
-                : <label className="form-field wide"><span>{`Private Key Signature Authentication${hasSaved("signatureAuthPrivateKey") ? " (tersimpan)" : " *"}`}</span><textarea rows={4} required={!hasSaved("signatureAuthPrivateKey")} spellCheck={false} autoComplete="off" placeholder="Tempel seluruh base64, satu baris" value={String(draft.data.signatureAuthPrivateKey ?? "")} onChange={(e) => patch("signatureAuthPrivateKey", e.target.value)} /><small className="helper">Tempel seluruh base64 sampai habis. Awalannya saja belum cukup karena kunci satu baris ini panjangnya ratusan karakter.</small></label>}
-              {hasSaved(keyField) && <p className="helper wide">Isi hanya untuk mengganti kunci tersimpan. Kunci Function dan kunci Hit API disimpan terpisah.</p>}
-            </div>
-            <div className="signing-pair wide">
-              <label className="form-field"><span>Mode Signature Service *</span><select required value={serviceMode} onChange={e => patch("signatureServiceMode", e.target.value)}><option value="FUNCTION">Function</option><option value="HIT_API">Hit API</option></select></label>
-              {serviceMode === "HIT_API" && endpointField("signatureServiceUrl", "Endpoint Signature Service *", "/api/v1.0.0/utilities/signature-service")}
-            </div>
-            <OptionalFields>
-                {endpointField("accessTokenUrl", "Endpoint Access Token", "/api/v1.0/access-token/b2b")}
-                <label className="form-field"><span>RSA Encoding</span><select value={String(draft.data.rsaEncoding ?? "base64")} onChange={(e) => patch("rsaEncoding", e.target.value)}><option value="base64">Base64</option><option value="hex">Hex</option></select></label>
-                <label className="form-field"><span>HMAC Encoding</span><select value={String(draft.data.hmacEncoding ?? "base64")} onChange={(e) => patch("hmacEncoding", e.target.value)}><option value="base64">Base64</option><option value="hex">Hex</option></select></label>
-                <label className="form-field"><span>Offset timezone (menit)</span><input type="number" value={Number(ts.offsetMinutes ?? 420)} onChange={(e) => patch("timestampConfig", { ...ts, offsetMinutes: Number(e.target.value) })} /></label>
-                <label className="form-field"><span>Milidetik timestamp</span><select value={ts.includeMillis ? "1" : "0"} onChange={(e) => patch("timestampConfig", { ...ts, includeMillis: e.target.value === "1" })}><option value="0">Tanpa milidetik</option><option value="1">Dengan milidetik</option></select></label>
-                {field("origin", "ORIGIN")}
-                {field("ipAddress", "X-IP-ADDRESS")}
-                {field("latitude", "X-LATITUDE")}
-                {field("longitude", "X-LONGITUDE")}
-            </OptionalFields>
-          </>}
+          {kind === "snap_user" && <>{field("email", "Email SNAP *")}{field("password", hasSaved("password") ? "Password SNAP (tersimpan)" : "Password SNAP *", false, true)}</>}
+          {kind === "sim_provider" && <CredentialProfileFields data={draft.data} saved={hasSaved} onChange={patch} />}
         </div>
         <p className="helper form-footnote">* wajib diisi</p>
       </div>
@@ -458,7 +390,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
     </form></div>}
 
     {serviceEditor && <div className="modal-backdrop nested" onClick={(event) => { if (event.target === event.currentTarget && !busy) requestCloseService(); }}><form className="card edit-modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="sim-service-title" onSubmit={saveService} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape" && !busy) { event.preventDefault(); requestCloseService(); } }}>
-      <div className="modal-header"><ModalBackButton onClick={requestCloseService} disabled={busy} /><div><h2 id="sim-service-title">{serviceEditor.service ? "Edit" : "Tambah"} API Service — {providerName}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={requestCloseService}><UiIcon name="close" /></button></div>
+      <div className="modal-header"><ModalBackButton onClick={requestCloseService} disabled={busy} /><div><h2 id="sim-service-title">{serviceEditor.service ? "Edit" : "Tambah"} API Service - {providerName}</h2></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={requestCloseService}><UiIcon name="close" /></button></div>
       <div className="modal-body">
         {modalError && <div className="form-error" role="alert">{modalError}</div>}
         <div className="form-grid">
@@ -468,7 +400,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
           <label className="form-field wide"><span>Endpoint *</span><input required value={serviceDraft.path} onChange={(e) => setServiceDraft({ ...serviceDraft, path: e.target.value })} placeholder="/api/v1.0/..." /></label>
           <details className="advanced-settings wide">
             <summary>Body, override dan expected response</summary>
-            <div className="form-grid">
+      <div className="form-grid">
           <label className="form-field wide"><span>Default Request Body JSON</span><textarea rows={8} spellCheck={false} value={serviceDraft.defaultBody} onChange={(e) => setServiceDraft({ ...serviceDraft, defaultBody: e.target.value })} /></label>
               <label className="form-field"><span>CHANNEL-ID</span><input maxLength={5} value={serviceDraft.channelId} onChange={(e) => setServiceDraft({ ...serviceDraft, channelId: e.target.value })} /></label>
               <label className="form-field"><span>X-DEVICE-ID</span><input value={serviceDraft.deviceId} onChange={(e) => setServiceDraft({ ...serviceDraft, deviceId: e.target.value })} /></label>

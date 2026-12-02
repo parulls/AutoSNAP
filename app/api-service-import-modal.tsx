@@ -17,7 +17,6 @@ export default function ApiServiceImportModal({ open, api, onClose, onImported }
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [collection, setCollection] = useState<File | null>(null);
-  const [environment, setEnvironment] = useState<File | null>(null);
   const [error, setError] = useState("");
 
   function choose(input: HTMLInputElement, setFile: (file: File | null) => void) {
@@ -36,7 +35,7 @@ export default function ApiServiceImportModal({ open, api, onClose, onImported }
 
   function close() {
     if (busy) return;
-    setError(""); setCollection(null); setEnvironment(null); setResult(null); onClose();
+    setError(""); setCollection(null); setResult(null); onClose();
   }
 
   async function submit() {
@@ -44,7 +43,7 @@ export default function ApiServiceImportModal({ open, api, onClose, onImported }
     setBusy(true);
     setError("");
     try {
-      const response = await api("workspaceAdminImport", { document: await collection.text(), environment: await environment?.text() });
+      const response = await api("workspaceAdminImport", { document: await collection.text() });
       setResult({
         imported: Number(response.imported ?? 0),
         names: Array.isArray(response.names) ? response.names.map(String) : [],
@@ -64,9 +63,6 @@ export default function ApiServiceImportModal({ open, api, onClose, onImported }
         <span>Maksimal 1 MB</span>
       </button>
       <input ref={inputRef} className="workspace-import-input" type="file" accept="application/json,.json" aria-label="File Postman JSON" required disabled={busy} onChange={e => choose(e.target, setCollection)} />
-      <details className="advanced-settings"><summary>Environment opsional</summary>
-        <label className="form-field"><span>Postman Environment (.json)</span><input type="file" accept=".json,application/json" disabled={busy} onChange={e => choose(e.target, setEnvironment)} /></label>
-      </details>
     </> : <div className="import-summary" role="status">
       <div className="status-badge passed">{result.imported} service ditambahkan</div>
       {!!result.names.length && <div className="service-import-list">{result.names.map(name => <span className="status-badge" key={name}>{name}</span>)}</div>}

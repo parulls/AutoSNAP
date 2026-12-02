@@ -38,11 +38,15 @@ test("signup verifies one-use CAPTCHA; pending accounts and petugas cannot manag
     assert.equal((await invoke("login",{username:"qa-petugas",password:"long-password-123"})).status,403);
     session=adminSession;
     assert.equal((await invoke("userUpdate",{id:account.id,active:true})).status,200);
+    const before=await db.one("SELECT name FROM autosnap_users WHERE id=$1",[account.id]);
+    assert.equal((await invoke("userUpdate",{id:account.id,name:"Rollback fixture",serviceIds:["invalid"]})).status,400);
+    assert.equal((await db.one("SELECT name FROM autosnap_users WHERE id=$1",[account.id])).name,before.name);
     assert.equal((await invoke("login",{username:"qa-petugas",password:"long-password-123"})).status,200);
     assert.equal((await invoke("userCreate",{username:"intruder",password:"long-password-123",role:"admin"})).status,403);
     assert.equal((await invoke("userDelete",{id:admin.id})).status,403);
     assert.equal((await invoke("userUpdate",{id:admin.id,password:"new-password-123"})).status,403);
     assert.equal((await invoke("userUpdate",{id:account.id,role:"admin"})).status,403);
+    assert.equal((await invoke("userUpdate",{id:account.id,serviceIds:[]})).status,403);
     assert.equal((await invoke("save",{kind:"snap_user",name:"Bad edit",data:{}})).status,403);
     const userState=await controller.state({headers:{cookie:session},hostname:"localhost"},{json:body=>body});
     assert.equal(userState.operators.length,1);assert.equal(userState.user.username,"qa-petugas");

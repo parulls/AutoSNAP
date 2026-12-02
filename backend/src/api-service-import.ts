@@ -5,8 +5,6 @@ import { parsePostman } from "./postman-import";
 type Payload = {
   code: string;
   name: string;
-  description: string;
-  category: string;
   method: string;
   endpoint: string;
   active: boolean;
@@ -40,15 +38,6 @@ function assignments(script: string) {
   return mapped;
 }
 
-function hasPath(value: unknown, path: string) {
-  let current = value;
-  for (const part of path.split(".")) {
-    if (!current || typeof current !== "object" || Array.isArray(current) || !(part in current)) return false;
-    current = (current as Record<string, unknown>)[part];
-  }
-  return true;
-}
-
 function applyAssignments(value: unknown, mapped: Map<string, string>, variables: Map<string, string>, path = ""): unknown {
   if (Array.isArray(value)) return value.map((item, index) => applyAssignments(item, mapped, variables, path ? `${path}.${index}` : String(index)));
   if (!value || typeof value !== "object") return value;
@@ -63,31 +52,30 @@ function scriptEndpoint(script: string) {
   return script.match(/endPointUrl\s*=\s*["'](\/[^"']{1,300})["']/)?.[1];
 }
 
-function endpointOf(raw: string, script: string, base: string, plain: Map<string, string>) {
-  const literal = scriptEndpoint(script);
+function endpointOf(raw: string, script: string, plain: Map<string, string>) {
   const requestVariables = new Map(plain);
-  if (literal) requestVariables.set("endPointUrl", literal);
-  const resolved = fill(raw, requestVariables);
-  const value = literal && base ? `${base}${literal}` : resolved;
-  const schemeAt = value.indexOf("://");
-  if (schemeAt < 0) return value;
-  const prefix = value.slice(0, schemeAt + 3);
-  return prefix + value.slice(schemeAt + 3).replace(/\/{2,}/g, "/");
+  const path = scriptEndpoint(script);
+  if (path) requestVariables.set("endPointUrl", path);
+  // Join only a resolved variable boundary. Keep literal paths and unresolved hosts intact.
+  return raw.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (token, key: string, offset: number) => {
+    const value = requestVariables.get(key);
+    if (value === undefined) return token;
+    const rest = raw.slice(offset + token.length);
+    const next = rest.match(/^\{\{\s*([^{}]+?)\s*\}\}/)?.[1];
+    const slashFollows = rest.startsWith("/") || (next && requestVariables.get(next)?.startsWith("/"));
+    return slashFollows && value.endsWith("/") ? value.slice(0, -1) : value;
+  });
 }
 
 /** Maps a Postman collection onto API Service drafts. Collection JavaScript is not executed. */
-export function serviceDraftsFromPostman(source: string, baseUrl = "", environmentSource = "") {
+export function serviceDraftsFromPostman(source: string, baseUrl = "") {
   const imported = parsePostman(source);
-  if (imported.kind !== "collection") throw workspaceError("File environment tidak berisi API service.");
   const warnings = [...imported.warnings];
   const plain = new Map<string, string>();
   const secrets = new Map<string, string>();
   let ignoredLibrary = false;
-  const environment = environmentSource ? parsePostman(environmentSource) : null;
-  if (environment && environment.kind !== "environment") throw workspaceError("File kedua harus berupa Postman Environment.");
   const collectionVars = new Map(imported.variables.map(row => [row.key, row]));
-  const envVars = new Map(environment?.variables.map(row => [row.key, row]));
-  for (const variable of new Map([...collectionVars, ...envVars]).values()) {
+  for (const variable of collectionVars.values()) {
     if (/pmlib|function/i.test(variable.key)) {
       ignoredLibrary = true;
       continue;
@@ -102,12 +90,11 @@ export function serviceDraftsFromPostman(source: string, baseUrl = "", environme
     const reference = assignment?.match(/pm\.(collectionVariables|environment|variables)\.get\(\s*["']([^"']+)["']/);
     const key = reference?.[2] ?? fallback;
     const value = reference?.[1] === "collectionVariables" ? collectionVars.get(key)?.value
-      : reference?.[1] === "environment" ? envVars.get(key)?.value : variables.get(key);
+      : reference?.[1] === "environment" ? undefined : variables.get(key);
     return { secret: value ?? "", variable: key };
   }
   const override = baseUrl.trim().replace(/\/$/, "");
   if (override) plain.set("base_url", override);
-  const base = (plain.get("base_url") || "").replace(/\/$/, "");
   const timestampMinutes = Number(imported.preRequest.match(/\.add\(\s*(-?\d+)\s*,\s*["']minutes?["']\s*\)/i)?.[1] ?? 0);
   const timestampOffset = Number.isFinite(timestampMinutes) && Math.abs(timestampMinutes) <= 10 ? String(timestampMinutes * 60) : "";
   if (imported.requests.some(request => /eval\s*\(|pm\./.test(request.preRequest) || /pm\./.test(request.testScript))) warnings.push("Script Postman tidak dijalankan; pola SNAP yang dikenali diganti function aman.");
@@ -121,7 +108,7 @@ export function serviceDraftsFromPostman(source: string, baseUrl = "", environme
     if (headers.some(item => item.key.toLowerCase() === "x-timestamp" && (!item.value || item.value.includes("{{")))) scripts.push({ fn: "timestamp", header: "X-TIMESTAMP", payload: timestampOffset });
     const external = headers.find(item => item.key.toLowerCase() === "x-external-id");
     if (external && !plain.get("externalId") && /\{\{\s*externalId\s*\}\}/i.test(external.value)) scripts.push({ fn: "external_id", header: "X-EXTERNAL-ID" });
-    const endpoint = endpointOf(request.draft.url, request.preRequest, base, plain);
+    const endpoint = endpointOf(request.draft.url, request.preRequest, plain);
     const literalPath = scriptEndpoint(request.preRequest);
     const accessSign = /getXSignatureAccessToken\s*\(/.test(request.preRequest);
     const serviceSign = /getXSignatureService\s*\(/.test(request.preRequest);
@@ -150,17 +137,21 @@ export function serviceDraftsFromPostman(source: string, baseUrl = "", environme
     const keptHeaders = headers.flatMap(item => {
       const key = item.key.toLowerCase();
       if (generatedHeaders.has(key)) return [];
-      if ((key === "authorization" && auth.type === "bearer") || scripts.some(script => String(script.header).toLowerCase() === key)) return [];
+      const generated = (key === "authorization" && auth.type === "bearer") || scripts.some(script => String(script.header).toLowerCase() === key);
       const sensitive = /secret|token|password|authorization|signature|api.?key|cookie|private.?key/i.test(item.key) || [...item.value.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)].some(match => secrets.has(match[1]));
+      if (generated) return [{ name: item.key, value: "", required: false, editable: true, sensitive }];
       if (sensitive) return [{ name: item.key, value: credential(item.value), required: true, editable: true, sensitive: true }];
       const value = fill(item.value, plain);
       if (!value || value.includes("{{")) return [{ name: item.key, value, required: false, editable: true, sensitive: false }];
       return [{ name: item.key, value, required: true, editable: true, sensitive: false }];
     });
 
+    if (request.draft.bodyMode === "form") {
+      warnings.push(`${request.name}: multipart belum didukung oleh editor service. Request dilewati.`);
+      continue;
+    }
     let bodyMode = request.draft.bodyMode === "json" || request.draft.bodyMode === "raw" ? request.draft.bodyMode : "none";
     let template = "";
-    let readOnlyFields: string[] = [];
     if (bodyMode !== "none" && request.draft.body) {
       try {
         const parsed = JSON.parse(fill(request.draft.body, plain));
@@ -168,27 +159,49 @@ export function serviceDraftsFromPostman(source: string, baseUrl = "", environme
         const replaced = applyAssignments(parsed, mapped, plain);
         template = JSON.stringify(replaced, null, 2);
         bodyMode = "json";
-        if (replaced && typeof replaced === "object" && !Array.isArray(replaced)) readOnlyFields = [...mapped.keys()].filter(path => hasPath(replaced, path));
       } catch {
-        template = request.draft.body.slice(0, 1_048_576);
+        template = fill(request.draft.body, plain).slice(0, 1_048_576);
       }
+    }
+    if (request.draft.bodyMode === "urlencoded") {
+      const entries: Array<{ key: string; value: string; enabled: boolean }> = JSON.parse(request.draft.body);
+      const form = new URLSearchParams();
+      for (const entry of entries.filter(item => item.enabled)) form.append(entry.key, fill(entry.value, plain));
+      if (entries.some(item => item.enabled && fill(item.value, plain).includes("{{"))) {
+        warnings.push(`${request.name}: lengkapi variabel body form di collection sebelum impor.`);
+        continue;
+      }
+      bodyMode = "raw";
+      template = form.toString();
+      if (!keptHeaders.some(item => item.name.toLowerCase() === "content-type")) keptHeaders.push({
+        name: "Content-Type", value: "application/x-www-form-urlencoded", required: false, editable: true, sensitive: false,
+      });
     }
     const status = request.testScript.match(/have\.status\(\s*(\d{3})\s*\)/)?.[1];
     const missingSecret = scripts.some(script => (script.fn === "snap_access_token" || script.fn === "snap_service") && !script.secret);
     const missingToken = (auth.type === "apikey" && !auth.token) || (auth.type === "basic" && !auth.password);
-    const unresolved = endpoint.includes("{{") || keptHeaders.some(item => String(item.value).includes("{{"));
+    const parameters = request.draft.params.filter(item => item.enabled).map(item => ({
+      name: item.key, in: "query", dataType: "string", required: false, defaultValue: fill(item.value, plain), editable: true,
+    }));
+    const missingHeader = keptHeaders.some(header => {
+      const input = headers.find(item => item.key === header.name);
+      if ((header.name.toLowerCase() === "authorization" && auth.type === "bearer") || scripts.some(script => String(script.header).toLowerCase() === header.name.toLowerCase())) return false;
+      return input && fill(input.value, variables).includes("{{");
+    });
+    const unresolved = [endpoint, template, auth.username, auth.header, ...parameters.map(param => param.defaultValue)]
+      .some(value => value?.includes("{{")) || missingHeader || template.includes("replaced_in_prescript");
+    if (unresolved) warnings.push(`${request.name}: variabel belum terisi. Lengkapi collection atau konfigurasi service sebelum aktivasi.`);
+    if (auth.type === "bearer") warnings.push(`${request.name}: isi Authorization saat menjalankan skenario.`);
     const payload: Payload = {
       code: codeOf(request.name, used),
       name: request.name,
-      description: request.description.slice(0, 500),
-      category: (request.folderPath || imported.name).slice(0, 80),
       method: request.draft.method,
       endpoint,
       active: !missingSecret && !missingToken && !unresolved,
       config: {
         headers: keptHeaders,
-        parameters: request.draft.params.filter(item => item.enabled).map(item => ({ name: item.key, in: "query", dataType: "string", required: false, defaultValue: fill(item.value, plain), editable: true })),
-        body: { mode: bodyMode, template, editable: true, requiredFields: [], readOnlyFields },
+        parameters,
+        body: { mode: bodyMode, template, editable: true },
         auth,
         scripts,
         preRequest: request.preRequest.slice(0, 20000),

@@ -1,4 +1,4 @@
-import {object,methods,type EndpointConfig,type Parameter} from "./endpoint-config";
+import {object,methods,parameterKey,type EndpointConfig,type Parameter} from "./endpoint-config";
 
 export function documentationUrl(raw:string){
   const url=new URL(raw);
@@ -74,7 +74,19 @@ export function parseOperation(spec:unknown,urlText:string,catalog:Record<string
   for(const [path,entry]of Object.entries(spec.paths))if(object(entry))for(const [method,operation]of Object.entries(entry))if(methods.includes(method.toUpperCase())&&object(operation)&&(operation.operationId===id||!operation.operationId&&method.toLowerCase()+path.replace(/\W/g,"_")===id))found.push({path,method:method.toUpperCase(),operation,pathItem:entry});
   if(found.length!==1)throw Error("Operation ID tidak cocok secara unik; tidak memilih endpoint lain secara otomatis.");
   const {path,method,operation,pathItem}=found[0];
-  const parameters=[...(Array.isArray(pathItem.parameters)?pathItem.parameters:[]),...(Array.isArray(operation.parameters)?operation.parameters:[])].map(p=>resolve(p)).filter(object);
+  const merged = new Map<string, Record<string,unknown>>();
+  for (const level of [pathItem.parameters, operation.parameters]) {
+    const seen = new Set<string>();
+    for (const raw of Array.isArray(level) ? level : []) {
+      const parameter = resolve(raw);
+      if (!object(parameter)) continue;
+      const key = parameterKey(String(parameter.in), String(parameter.name));
+      if (seen.has(key)) throw Error("Parameter ganda pada lokasi yang sama.");
+      seen.add(key);
+      merged.set(key, parameter);
+    }
+  }
+  const parameters = [...merged.values()];
   const bodyParam=parameters.find(p=>p.in==="body"),requestBody=resolve(operation.requestBody);
   const content=object(requestBody)&&object(requestBody.content)?requestBody.content["application/json"]:null;
   const schema=object(content)&&object(content.schema)?content.schema:object(bodyParam?.schema)?bodyParam.schema:null;

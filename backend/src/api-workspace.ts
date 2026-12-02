@@ -19,7 +19,6 @@ export class ApiWorkspace {
     if (action === "workspaceAdminList") return store.adminList(input);
     if (action === "workspaceGrantState") return store.grantState(input);
     if (action === "workspaceAdminSave") return store.save(input, user);
-    if (action === "workspaceAdminDuplicate") return store.duplicate(input, user);
     if (action === "workspaceAdminDelete") return store.remove(input, user);
     if (action === "workspaceAdminImport") return store.importPostman(input, user);
     if (action === "workspaceExecute") return store.execute(input, user);

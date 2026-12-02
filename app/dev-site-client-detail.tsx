@@ -6,6 +6,7 @@ import IconButton from "./icon-button";
 import DataTable from "./data-table";
 import PaginationBar, { PageSizeSelect } from "./pagination-bar";
 import { fieldOf, linkDevSite } from "./dev-site-link";
+import ConfirmDialog from "./confirm-dialog";
 
 const value = (item: Item | undefined, key: string) => String(item?.data[key] ?? "");
 
@@ -38,6 +39,7 @@ export default function DevSiteClientDetail({ site, records, users, api, busy, c
   const [pageSize, setPageSize] = useState(10);
   const [total, setTotal] = useState(0);
   const [items, setItems] = useState<Item[]>([]);
+  const [pendingUnlink, setPendingUnlink] = useState<Item | null>(null);
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState("");
   const [catalog, setCatalog] = useState<Item[]>([]);
@@ -127,7 +129,7 @@ export default function DevSiteClientDetail({ site, records, users, api, busy, c
         <div>
           <h3>{site.name}</h3>
           <div className="client-detail-meta">
-            <span>User SNAP: {owner?.name ?? "—"}</span>
+            <span>User SNAP: {owner?.name ?? "-"}</span>
             <span>{[fieldOf(linked.client, "channelId") && `CHANNEL-ID ${fieldOf(linked.client, "channelId")}`, fieldOf(linked.client, "deviceId") && `X-DEVICE-ID ${fieldOf(linked.client, "deviceId")}`, linked.client?.partnerId && `X-PARTNER-ID ${linked.client.partnerId}`].filter(Boolean).join(" · ") || "Header identitas belum lengkap"}</span>
           </div>
         </div>
@@ -181,7 +183,7 @@ export default function DevSiteClientDetail({ site, records, users, api, busy, c
                 <td>
                   <div className="inline-actions">
                     {canMutate && <IconButton action="edit" disabled={busy} onClick={() => onImportService(endpoint, item)} />}
-                    {canMutate && linkedIds.includes(item.id) && <IconButton action="link" label="Lepas tautan" title="Lepas tautan" disabled={busy} onClick={() => void unlink(item.id)} />}
+                    {canMutate && linkedIds.includes(item.id) && <IconButton action="link" label="Lepas tautan" title="Lepas tautan" disabled={busy} onClick={() => setPendingUnlink(item)} />}
                     {canMutate && <IconButton action="delete" tone="danger" disabled={busy} onClick={() => onDeleteService(item)} />}
                   </div>
                 </td>
@@ -190,6 +192,7 @@ export default function DevSiteClientDetail({ site, records, users, api, busy, c
           })}
         </DataTable>
       </div>
+      {pendingUnlink && <ConfirmDialog title="Lepas tautan" subject={pendingUnlink.name} message={`Lepas ${pendingUnlink.name} dari ${site.name}? Service tidak dihapus, tetapi client ini tidak lagi memakainya.`} confirmLabel="Lepas" busy={busy} onCancel={() => { if (!busy) setPendingUnlink(null); }} onConfirm={() => void unlink(pendingUnlink.id).then(() => setPendingUnlink(null))} />}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 # Service API Workspace
 
-Dokumen ini mencatat model Service API Workspace yang digunakan AutoSNAP. Satu record mewakili satu service yang dapat dijalankan. Collection dan environment Postman hanya menjadi sumber impor; keduanya tidak menjadi data runtime.
+Dokumen ini mencatat model Service API Workspace yang digunakan AutoSNAP. Satu record mewakili satu service yang dapat dijalankan. Impor membaca request dan variabel dari satu Postman Collection.
 
 ## Struktur form
 
@@ -8,20 +8,18 @@ Dokumen ini mencatat model Service API Workspace yang digunakan AutoSNAP. Satu r
 |---|---|---:|---|---|
 | Informasi | Nama | Ya | Admin | Nama service pada katalog dan history. |
 | Informasi | Kode | Ya | Admin | Identitas unik 2–64 karakter. |
-| Informasi | Kategori | Tidak | Admin | Pengelompokan service pada katalog. |
-| Informasi | Deskripsi | Tidak | Admin | Ringkasan singkat untuk petugas. |
 | Informasi | Aktif | Ya | Admin | Service nonaktif tidak dapat dijalankan. |
 | Endpoint | Method | Ya | Admin | GET, POST, PUT, PATCH, atau DELETE. |
 | Endpoint | Endpoint | Ya | Admin | URL final; tidak memakai environment terpisah. |
-| Header | Nama dan nilai | Sesuai konfigurasi | Admin/user | Admin menentukan wajib, editable, dan sensitive. Nilai sensitive disimpan terenkripsi. |
+| Header | Nama dan nilai | Sesuai konfigurasi | Admin/user | Definisi header dan deskripsi berada pada service. Nilai bawaan per skenario dapat diganti saat pengujian. Header sensitif disimpan terenkripsi. |
 | Parameter | Nama, lokasi, tipe | Sesuai konfigurasi | Admin/user | Query atau path parameter. Tipe: string, number, integer, boolean. |
-| Body | Jenis dan template | Sesuai konfigurasi | Admin/user | JSON/raw request. Admin dapat menandai field wajib dan field yang tidak boleh diubah user. |
-| Auth | No Auth/Basic/Bearer/API Key/Custom | Sesuai jenis | Admin | Credential tidak dikirim ke browser dan tidak dapat ditimpa user. |
+| Body | Jenis dan template | Sesuai konfigurasi | Admin/user | Template JSON atau raw dapat diganti per eksekusi. Mode none menghilangkan body. |
+| Auth | No Auth/Basic/Bearer/API Key/Custom | Sesuai jenis | Admin | Rahasia konfigurasi tersimpan terenkripsi. Operator dapat mengubah header saat menjalankan skenario. |
 | Script | Before Request dan After Response | Tidak | Admin | Teks script Postman. Before Request menyimpan pre-request script. getXSignatureService() dan getXSignatureAccessToken() dijalankan sebagai function SNAP. After Response membaca have.status() dan responseCode. |
 | Setting | Expected HTTP/response code/schema | Tidak | Admin | Membentuk hasil validasi response aktual. |
 | Setting | Daftar response code | Tidak | Admin | Katalog HTTP status, business response code, message, dan keterangan sesuai spec penyedia. |
 
-Field runtime yang berlabel **Diisi user** dapat diubah saat testing. Endpoint, method, credential, field sensitif, dan field body yang dikelola Admin tidak dapat ditimpa dari browser. Hak menjalankan service ditentukan oleh peran di Kelola Role, atau grant akun yang sudah ada, lalu diperiksa ulang di backend. Peran Admin dapat menjalankan seluruh service. Menyimpan peran yang memiliki menu API Workspace mengganti grant anggota peran itu. Peran tanpa menu itu tidak menghapus grant yang sudah ada. Service yang sudah ditetapkan tetap muncul di katalog pengguna ketika nonaktif agar dokumentasinya dapat dibaca, tetapi tombol Kirim dinonaktifkan dan backend tetap menolak eksekusi.
+Operator dapat mengganti header, parameter yang dapat diedit, dan body pada skenario. Hak menjalankan service ditentukan oleh peran di Kelola Role, atau grant akun yang sudah ada, lalu diperiksa ulang di backend. Peran Admin dapat menjalankan seluruh service. Menyimpan peran yang memiliki menu API Workspace mengganti grant anggota peran itu. Peran tanpa menu itu tidak menghapus grant yang sudah ada. Service yang sudah ditetapkan tetap muncul di katalog pengguna ketika nonaktif agar dokumentasinya dapat dibaca, tetapi tombol Kirim dinonaktifkan dan backend tetap menolak eksekusi.
 
 ## Alur antar modul
 
@@ -37,7 +35,7 @@ Field runtime yang berlabel **Diisi user** dapat diubah saat testing. Endpoint, 
 
 | Layar | Urutan yang dipakai |
 |---|---|
-| Editor service | Nama dan kode di atas method dan endpoint. Tab Params, Authorization, Headers, Body, Script, dan Setting menampung detail request. Metadata tambahan dan kontrak response dapat dibuka di Setting. |
+| Editor service | Nama, kode, method, endpoint dan status aktif. Tab Request Header, Request Body dan Skenario memuat definisi yang bisa diedit. |
 | Form pengujian | Pilih service. Skenario tampil tertutup; membukanya menampilkan deskripsi dan ekspektasi. Isi data wajib, lalu buka override bila diperlukan. Di samping response ada penanda PASSED, FAILED, COMPLETED, atau AUTOMATION_ERROR. |
 | Penyedia simulator | Pilih mode signature. Mode Function menampilkan PEM selebar form. Mode Hit API menampilkan endpoint di samping pemilih mode dan private key di bawahnya. Layar sempit menggunakan satu kolom. |
 | Dokumentasi | Swagger UI ada di API Workspace, bukan di Master Data. Tab Response merinci kondisi dan ekspektasi. Tombol Gunakan skenario memilih skenario di Workspace. |
@@ -48,19 +46,29 @@ Pada checkout awal, lint dan production build berhasil. Suite awal meluluskan 14
 
 ## Impor Postman dan kunci RSA
 
-Pilih collection JSON asli. Bila request memakai environment, tambahkan file environment Postman pada bagian opsional. Referensi `{{nama}}` memakai nilai environment aktif di atas collection. Pembacaan eksplisit melalui `pm.collectionVariables.get` dan `pm.environment.get` pada pola signing SNAP yang dikenali memakai scope yang disebutkan. Importer memetakan operasi dan pola script yang didukung. Periksa peringatan impor untuk fitur Postman lainnya.
+Pilih satu file collection JSON. Isi variabel di tingkat collection sebelum impor. Variabel yang belum terisi menghasilkan peringatan, service nonaktif atau request dilewati jika URL atau template tidak dapat divalidasi. Script Postman tidak dieksekusi.
 
 Bank Sumut tidak menerima RSA yang dihitung sendiri untuk Access Token. Service Access Token meminta `X-SIGNATURE` ke `/snapgov/api/v1.0.0/utilities/signature-auth` dengan private key penyedia dan `X-CLIENT-KEY` yang sama dengan Client ID penyedia. Create VA, Update VA, dan Inquiry VA meminta signature ke `/snapgov/api/v1.0.0/utilities/signature-service`. `X-PARTNER-ID` pada service itu harus sama dengan Partner ID penyedia. Signature yang ditempel sekali di header akan ditolak begitu `X-TIMESTAMP` berganti.
 
-Masukkan kunci pada tab **Script**, di field bernama variabel signing milik collection. Editor menerima PEM multiline. Backend memeriksa kunci privat RSA PKCS#1 atau PKCS#8, menangani pemisah baris literal `\\n` serta PEM lama yang kehilangan baris saat ditempel ke input satu baris. Key kosong saat edit mempertahankan ciphertext tersimpan. Untuk HMAC service, importer memakai path relatif dari variabel `endPointUrl` ketika collection menandatangani path tersebut. Prefix path pada base URL tetap menjadi bagian URL tujuan. Metadata prefix diperoleh saat impor. Service yang diimpor dengan versi lama dapat diimpor kembali dan diverifikasi sebelum mengganti grant. Export yang berisi nilai variabel kosong memerlukan pengisian credential dahulu.
+Untuk signing hasil impor, isi variabel kunci privat pada collection yang akan diimpor. Importer menerima PEM multiline. Backend memeriksa kunci privat RSA PKCS#1 atau PKCS#8, menangani pemisah baris literal `\\n` serta PEM lama yang kehilangan baris saat ditempel ke input satu baris. Key kosong saat edit mempertahankan ciphertext tersimpan. Untuk HMAC service, importer memakai path relatif dari variabel `endPointUrl` ketika collection menandatangani path tersebut. Prefix path pada base URL tetap menjadi bagian URL tujuan. Metadata prefix diperoleh saat impor. Service yang diimpor dengan versi lama dapat diimpor kembali dan diverifikasi sebelum mengganti grant. Export yang berisi nilai variabel kosong memerlukan pengisian credential dahulu.
 
-## Skenario per service
+## Riwayat pengiriman dan versi edit
 
-Di **Setting → Skenario pengujian**, isi nama, jenis positif/negatif, deskripsi kondisi dan input, serta expected HTTP. Tambahkan kode SNAP dan pesan persis ketika spesifikasi menentukannya. Operator membaca deskripsi lalu menyiapkan input yang diizinkan sebelum mengirim request. Semua ekspektasi diambil backend dari service yang dipilih.
+Workspace membuat ID eksekusi untuk setiap pengiriman. Backend mencatat ID sebelum memanggil service. Bila koneksi terputus, gunakan **Periksa hasil tersimpan** atau cari ID itu pada History. Status **Hasil belum terkonfirmasi** berarti hasil akhir belum tercatat. Cocokkan ID dan catatan penerima sebelum memutuskan untuk mengirim transaksi baru. Eksekusi ulang dengan ID yang sama ditolak dengan HTTP 409.
 
-Workbook `Skenario Functional Test_v.2810.xlsx` memisahkan Scenario dan Expected Result dari kolom Request, Response, Result dan Notes. Di sheet **Balance Services**, baris kasus 2.10 dan 2.11 sama-sama mencantumkan `4031105`. Pesannya masing-masing `Account Inactive` dan `Invalid Account`. Karena itu setiap skenario memiliki ID sendiri. Bentuk seperti `401xx01` mencocokkan tepat dua digit kode layanan. Untuk pemeriksaan HTTP saja, kosongkan kode dan pesan.
+Untuk memperbarui service melalui RPC, kirim `expectedVersion` dari `updatedAt` yang dikembalikan oleh `workspaceAdminList` atau penyimpanan sebelumnya. Jika mendapat HTTP 409, baca versi terbaru dan tinjau perubahan sebelum menyimpan kembali. Pembuatan service baru tidak memerlukan versi.
 
-Service tanpa skenario memakai kontrak service semula. Response yang sampai dicatat COMPLETED. Ketika skenario tersedia, operator wajib memilihnya. Skenario yang cocok, termasuk HTTP 401 pada skenario negatif, dicatat PASSED. Yang tidak cocok dicatat FAILED. Gangguan koneksi dicatat AUTOMATION_ERROR. Skenario positif juga diperiksa terhadap schema dan field response wajib service. Skenario negatif menggunakan kontrak error pada skenario. Snapshot deskripsi dan ekspektasi tersimpan bersama hasil sehingga pengeditan service berikutnya tetap menjaga makna history lama.
+## Skenario dan hasil langsung
+
+Daftar Request Header pada detail service dan tab Request mengikuti nama, ejaan, dan urutan pada Master Data. Header HTTP untuk mengirim body JSON dapat dibentuk saat pengiriman. Service Bearer lama yang menyimpan autentikasi di luar daftar header menyediakan kolom access token tersendiri.
+
+Jika service mendefinisikan `X-TIMESTAMP`, backend menggunakan jam saat pengiriman dengan offset WIB. Nilai waktu yang diketik untuk satu eksekusi atau disimpan pada skenario dipakai pada request tersebut, termasuk untuk perhitungan signature. Skenario yang perlu menguji header hilang dapat memakai **Kosongkan untuk request ini**. Function timestamp yang sudah dikonfigurasi tetap menerapkan offset waktunya.
+
+Simpan nama dan Expected HTTP untuk setiap skenario. Header skenario dapat memiliki nilai bawaan. Nilai yang diketik saat eksekusi berlaku untuk request itu saja. Untuk Authorization, contoh yang dapat langsung digunakan adalah **Bearer dummy-snap-token**. Memilih **Kosongkan untuk request ini** atau menghapus nilai yang diketik mengirim request tanpa header tersebut. Reset mengembalikan nilai bawaan. Workspace tidak mengambil token otomatis dari service lain.
+
+Buka Response Body pada hasil skenario. Privilege **Lihat kredensial pada response langsung API Workspace** mengizinkan operator melihat dan menyalin body aktual pada eksekusi miliknya, setelah pemeriksaan akses Workspace dan service. Admin memiliki privilege ini. Pada akun biasa, respons tersanitasi diberi keterangan saat isinya disamarkan. Body yang melampaui batas 1 MB memiliki penanda pemotongan. Kedua tabel history menyimpan hasil yang sudah disensor. Unduhan bukti bersumber dari history.
+
+Status skenario mengikuti perbandingan HTTP. Expected 401 dan actual 401 menghasilkan **PASSED**, sedangkan actual 200 menghasilkan **FAILED**. Gangguan transport menghasilkan **AUTOMATION_ERROR**. Pada service lama tanpa skenario, response yang diterima berstatus **COMPLETED** dan pemeriksaan kontrak tersimpan terpisah.
 
 ## Pola dokumentasi SNAP
 
@@ -69,7 +77,7 @@ Portal resmi SNAP ASPI versi 1.0.2 mengelompokkan dokumentasi per layanan menjad
 | Bagian AutoSNAP | Sumber data | Tujuan |
 |---|---|---|
 | Swagger UI | Dokumen OpenAPI 3.1 dari konfigurasi service | Menampilkan operasi, parameter, contoh request, dan response per HTTP. Pengiriman request menggunakan tombol Kirim di Workspace. |
-| Overview | Nama, code, kategori, method, endpoint, auth | Menjelaskan identitas dan path layanan. |
+| Overview | Nama, code, method, endpoint, auth | Menjelaskan identitas dan path layanan. |
 | Request | Header, path/query parameter, body, function | Menunjukkan field wajib, sumber nilai, dan field yang boleh diubah user. |
 | Response | Expected value, JSON Schema, daftar response code | Menjelaskan kontrak response dan aturan validasi. |
 | Contoh | Konfigurasi request dan JSON Schema | Membentuk sample request/response tanpa membuka credential. |
@@ -88,7 +96,7 @@ Collection berisi empat request: Access Token, Create VA, Update VA, dan Inquiry
 |---|---|
 | Method | `POST` |
 | Endpoint | Base URL collection + `/api/v1.0.0/transfer-va/create-vagov` |
-| Auth | Bearer Token (`b2bToken` pada collection; harus diisi Admin sebelum service diaktifkan) |
+| Auth | Bearer Token yang diisi saat pengujian |
 | Function | Timestamp +120 detik, External ID UUID, signature dari utility bank `signature-service` |
 | Signature payload | `METHOD:PATH:ACCESS_TOKEN:SHA256(MINIFIED_BODY):X-TIMESTAMP` |
 | Secret signature | `clientSecret`, disimpan terenkripsi |
@@ -103,13 +111,13 @@ Collection berisi empat request: Access Token, Create VA, Update VA, dan Inquiry
 | `X-SIGNATURE` | Function SNAP Service Signature | Otomatis |
 | `CHANNEL-ID` | `channelId` | Dikelola Admin |
 | `X-EXTERNAL-ID` | Function External ID | Otomatis |
-| `Authorization` | Bearer Token | Dikelola Admin |
+| `Authorization` | Bearer Token | Diisi operator saat pengujian |
 
 ### Request body
 
 | JSON path | Contoh aman | Hasil impor |
 |---|---|---|
-| `partnerServiceId` | `9296` | Dikelola Admin; berasal dari `prefixVa`. |
+| `partnerServiceId` | `9296` | Nilai awal berasal dari `prefixVa`. |
 | `virtualAccountName` | `Nama Wajib Pajak` | Dapat diubah user. |
 | `virtualAccountEmail` | `user@example.test` | Dapat diubah user. |
 | `virtualAccountPhone` | `081234567890` | Dapat diubah user. |
@@ -117,8 +125,8 @@ Collection berisi empat request: Access Token, Create VA, Update VA, dan Inquiry
 | `billDetails[0].billAmount.currency` | `IDR` | Dapat diubah user. |
 | `virtualAccountTrxType` | `C` | Dapat diubah user. |
 | `expiredDate` | `2026-12-20T23:59:59+07:00` | Dapat diubah user. |
-| `additionalInfo.clientid` | `51` | Dikelola Admin; berasal dari `clientIdGov`. |
-| `additionalInfo.prefix_real` | `9296` | Dikelola Admin; berasal dari `prefixReal`. |
+| `additionalInfo.clientid` | `51` | Nilai awal berasal dari `clientIdGov`. |
+| `additionalInfo.prefix_real` | `9296` | Nilai awal berasal dari `prefixReal`. |
 | `additionalInfo.masa_bayar` | `2026-11` | Dapat diubah user. |
 | `additionalInfo.nik` | `1200000000000000` | Dapat diubah user. |
 | `additionalInfo.mata_anggaran` | `41011200100001` | Dapat diubah user. |
@@ -126,7 +134,7 @@ Collection berisi empat request: Access Token, Create VA, Update VA, dan Inquiry
 | `additionalInfo.customer_address` | `-` | Dapat diubah user. |
 | `additionalInfo.keterangan` | `Pajak Bumi dan Bangunan` | Dapat diubah user. |
 
-File Postman memberikan contoh nilai, tetapi tidak memuat schema atau daftar field body wajib. Karena itu importer tidak menebak status wajib. Admin harus menandai JSON path wajib berdasarkan spesifikasi resmi Bank SUMUT pada tab Body. AutoSNAP mendukung path nested seperti `additionalInfo.nik` dan `billDetails[0].billAmount.value`.
+Nilai template menjadi titik awal pengujian. Operator dapat mengubah tipe, mengosongkan nilai atau menghapus properti sebelum mengirim request.
 
 ## Alur eksekusi
 
@@ -135,7 +143,7 @@ File Postman memberikan contoh nilai, tetapi tidak memuat schema atau daftar fie
 3. Di User Management, Admin memilih menu API Workspace dan service yang diizinkan pada peran, lalu menetapkan peran pada pengguna. Backend memeriksa akses service saat menyusun katalog dan saat mengeksekusi request.
 4. Petugas memilih service, membaca Dokumentasi, dan mengisi field yang diizinkan.
 5. Backend memuat konfigurasi asli, memeriksa grant dan status aktif, menggabungkan input yang diizinkan, membentuk signature, lalu mengirim request aktual.
-6. Response aktual divalidasi, disensor dari credential sensitif, disimpan ke History Testing, dan ditampilkan ke petugas.
+6. Backend memvalidasi response aktual dan menyimpan salinan tersanitasi ke History Testing. Respons langsung mengikuti privilege operator.
 
 ## Diagnosis koneksi
 

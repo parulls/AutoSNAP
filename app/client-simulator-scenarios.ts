@@ -28,7 +28,7 @@ export function presentScenarioExpectation(
       http: Number.isInteger(http) && http >= 100 && http <= 599 ? http : null,
       code: /^\d{7}$/.test(code) ? code : null,
       pattern: "custom",
-      message: message || "—",
+      message: message || "-",
       ready: Number.isInteger(http) && http >= 100 && http <= 599,
       summary: scenario.summary,
     };
@@ -37,5 +37,5 @@ export function presentScenarioExpectation(
   const configured = String(data.expectedCode ?? data.expectedSnapCode ?? "").trim();
   const configuredMessage = String(data.expectedMessage ?? "").trim();
   const code = /^\d{7}$/.test(configured) && scenario.codePrefix && scenario.codeSuffix && configured.startsWith(scenario.codePrefix) && configured.endsWith(scenario.codeSuffix) ? configured : null;
-  return { http: scenario.expectedHttp, code, pattern, message: scenario.expectedMessage || configuredMessage || "—", ready: true, summary: scenario.summary };
+  return { http: scenario.expectedHttp, code, pattern, message: scenario.expectedMessage || configuredMessage || "-", ready: true, summary: scenario.summary };
 }

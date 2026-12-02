@@ -22,7 +22,7 @@ function pageWindow(current: number, pages: number) {
   return out;
 }
 
-/** Bottom navigation only — page size belongs in the table toolbar / filter row. */
+/** Bottom navigation only - page size belongs in the table toolbar / filter row. */
 export default function PaginationBar({ page, pageSize, total, busy = false, onPageChange }: Props) {
   const pages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
   const current = Math.min(Math.max(1, page), pages);

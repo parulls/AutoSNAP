@@ -7,6 +7,16 @@ import { annotateServiceData } from "./service-capabilities";
 
 export type RecordRow = { id:string;kind:string;name:string;parent_id:string|null;partner_id:string|null;data:Record<string,unknown>;created_at:string;updated_at:string };
 export type QueryRows = <R extends object = Record<string,unknown>>(sql:string,params?:unknown[])=>Promise<R[]>;
+export type DbSession = Pick<DatabaseService, "query" | "one" | "transaction">;
+
+/** Operations composed inside this session share the outer transaction. */
+export function transactionSession(query: QueryRows): DbSession {
+  return {
+    query,
+    one: async <R extends object = Record<string,unknown>>(sql: string, params: unknown[] = []): Promise<R | null> => (await query<R>(sql, params))[0] ?? null,
+    transaction: work => work(query),
+  };
+}
 export type RunRow = { id:string;operator_id:string|null;client_id:string;project_id:string;environment_id:string;user_id:string|null;service_id:string;endpoint_id:string;scenario_id:string|null;mode:string;status:string;http_status:number|null;response_code:string|null;expected_code:string|null;duration_ms:number|null;request_json:unknown;response_json:unknown;notes:string;created_at:string };
 type CatalogItem = {code:string;name:string;method:string;endpoint:string;sourcePage:number;module:string;group:string;auth:string};
 
@@ -46,7 +56,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private async connectWithRetry(requireSchema=false){
     if(!this.pool)return;
     let lastError:unknown;
-    for(let attempt=1;attempt<=4;attempt++){
+    for(let attempt=1;attempt<=6;attempt++){
       try{
         const result=await this.pool.query(requireSchema
           ? "SELECT to_regclass('autosnap.autosnap_users') AS users,to_regclass('autosnap.autosnap_records') AS records,to_regclass('autosnap.autosnap_runs') AS runs"
@@ -58,9 +68,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       }
       catch(error){
         lastError=error;
-        if(attempt===4||!this.isTransientConnectionError(error))break;
+        if(attempt===6||!this.isTransientConnectionError(error))break;
         const delay=400*2**(attempt-1);
-        this.logger.warn(`Koneksi Supabase gagal (percobaan ${attempt}/4). Mencoba lagi dalam ${delay} ms.`);
+        this.logger.warn(`Koneksi Supabase gagal (percobaan ${attempt}/6). Mencoba lagi dalam ${delay} ms.`);
         await new Promise(resolve=>setTimeout(resolve,delay));
       }
     }
@@ -85,7 +95,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     const candidate=error as {code?:string;message?:string;cause?:{code?:string;message?:string}};
     const code=candidate?.code??candidate?.cause?.code??"";
     const message=`${candidate?.message??""} ${candidate?.cause?.message??""}`;
-    return ["ECONNRESET","ETIMEDOUT","ECONNREFUSED","57P01","57P02","57P03","08000","08003","08006"].includes(code)||/connection.*(terminated|reset|timeout|closed)|read ECONNRESET/i.test(message);
+    return ["ECONNRESET","ETIMEDOUT","ECONNREFUSED","ENOTFOUND","EAI_AGAIN","57P01","57P02","57P03","08000","08003","08006"].includes(code)||/connection.*(terminated|reset|timeout|closed)|read ECONNRESET|getaddrinfo/i.test(message);
   }
   async onModuleDestroy(){await this.pool?.end();await this.embedded?.close();}
   async query<T extends object=Record<string,unknown>>(sql:string,params:unknown[]=[]):Promise<T[]>{

@@ -19,11 +19,14 @@ test("Refresh keeps valid form choices, reloads history filters, and both pages 
     const records=[{id:"user",kind:"snap_user",name:"User SNAP QA",data:{}},{id:"client",kind:"client",name:"Client QA",partnerId:"client-key",data:{clientId:"client-key",clientSecret:"fixture-secret",privateKey:"fixture-key",channelId:"95221"}},{id:"project",kind:"project",name:"Project QA",parentId:"client",data:{}},{id:"site",kind:"environment",name:"Dev Site QA",parentId:"project",data:{mode:"portal",category:"Dev Site",defaultUserId:"user"}},{id:"endpoint",kind:"endpoint",name:"Balance Inquiry",data:{method:"POST",path:"/api/v1.0/balance-inquiry",portalUrl:"https://apidevportal.aspi-indonesia.or.id/api-services/informasi-saldo"}},{id:"service",kind:"service",name:"Balance Inquiry",parentId:"endpoint",data:{module:"Informasi Saldo",code:"11",requestBody:JSON.stringify({accountNo:"2000100101"})}}];
     const run={id:"new-run",operator_id:"operator",environment_id:"site",service_id:"service",endpoint_id:"endpoint",user_id:"user",mode:"portal",status:"PASSED",http_status:200,response_code:"2001100",duration_ms:50,created_at:new Date().toISOString(),request:{context:{service:"Balance Inquiry",environment:"Dev Site QA"}},response:{responseCode:"2001100",responseMessage:"Successful"}};
     let ran=false,timeoutRun=false,accountBusy=false,runCalls=0;const historyRequests=[];
+    let failDashboard=false;
     await page.route("**/api/autosnap",async route=>{
       const body=route.request().method()==="POST"?route.request().postDataJSON():{},action=body.action;
       let data;
       if(!action)data={user:{id:"operator",username:"qa",role:"admin",active:true},records,runs:ran?[run]:[],scenarios:[]};
-      else if(action==="getHistory"){historyRequests.push(body);data={runs:ran?[run]:[],total:ran?1:0,summary:{total:ran?1:0,dev:ran?1:0,simulator:0,passed:ran?1:0,failed:0,errors:0,cancelled:0,running:0}};}
+      else if(action==="getHistory"){historyRequests.push(body);
+        if(body.mode==="all"&&failDashboard)return route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:"Gagal memuat periode baru"})});
+        data={runs:ran?[run]:[],total:ran?1:0,summary:{total:ran?1:0,dev:ran?1:0,simulator:0,passed:ran?1:0,failed:0,errors:0,cancelled:0,running:0}};}
       else if(action==="run"){
         runCalls++;
         if(timeoutRun){await route.fulfill({status:504,contentType:"application/json",body:JSON.stringify({error:"Batas waktu menunggu backend tercapai. Periksa History Testing.",code:"UPSTREAM_TIMEOUT"})});return;}
@@ -58,6 +61,12 @@ test("Refresh keeps valid form choices, reloads history filters, and both pages 
     const dashboard=page.waitForResponse(response=>response.url().endsWith("/api/autosnap")&&response.request().postDataJSON()?.mode==="all");
     await page.getByLabel("Periode",{exact:true}).selectOption("month");await dashboard;
     assert.ok(historyRequests.some(item=>item.mode==="all"&&item.from.endsWith("-01")));
+    const oldRow=page.getByRole("row").filter({hasText:"Balance Inquiry"});
+    await oldRow.first().waitFor();
+    failDashboard=true;
+    await page.getByLabel("Periode",{exact:true}).selectOption("today");
+    await page.getByText("Gagal memuat periode baru").waitFor();
+    assert.equal(await oldRow.count(),0);
     timeoutRun=true;
     await page.getByRole("navigation").getByRole("button",{name:"Dev Site Client",exact:true}).click();await choose();
     await page.getByRole("button",{name:"Jalankan Testing",exact:true}).click();

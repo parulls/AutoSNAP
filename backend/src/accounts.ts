@@ -1,5 +1,5 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import type { DatabaseService } from "./database.service";
+import type { DatabaseService, DbSession } from "./database.service";
 import { hashPassword } from "./security";
 import { assertAccountRole, assertAssignablePrivileges, can, normalizeRole, normalizedPrivileges, type AccountRole } from "./privileges";
 
@@ -29,7 +29,7 @@ export async function verifyRecaptcha(input:Record<string,unknown>,remoteIp?:str
   if(process.env.NODE_ENV==="production"&&!allowed.length)fail("Hostname reCAPTCHA belum dikonfigurasi.",503);
   if(allowed.length&&(!result!.hostname||!allowed.includes(result!.hostname.toLowerCase())))fail("Hostname reCAPTCHA tidak diizinkan.",403);
 }
-export async function createAccount(db:DatabaseService,input:Record<string,unknown>,role:AccountRole|"tester",active:boolean,first=false){
+export async function createAccount(db:DbSession,input:Record<string,unknown>,role:AccountRole|"tester",active:boolean,first=false){
   const accountRole=normalizeRole(role);
   assertAccountRole(accountRole);
   const username=usernameOf(input),email=emailOf(input),password=String(input.password??"");
@@ -53,12 +53,12 @@ export async function verifyPassword(password:string,row:{salt:string;password_h
   const expected=Buffer.from(row.password_hash,"hex");
   return actual.length===expected.length&&timingSafeEqual(actual,expected);
 }
-export async function updateAccount(db:DatabaseService,input:Record<string,unknown>,current:Operator){
+export async function updateAccount(db:DbSession,input:Record<string,unknown>,current:Operator){
   const id=String(input.id??current.id);
   const own=id===current.id;
   if(!own&&!can(current,"user_management"))fail("Anda tidak memiliki privilege User Management.",403);
   return db.transaction(async query=>{
-    const rows=await query<Operator&{salt:string;password_hash:string}>("SELECT * FROM autosnap_users FOR UPDATE");
+    const rows=await query<Operator&{salt:string;password_hash:string}>("SELECT * FROM autosnap_users ORDER BY id FOR UPDATE");
     const row=rows.find(item=>item.id===id);
     if(!row)fail("Akun tidak ditemukan.",404);
     if(input.action==="userDelete"){
@@ -104,6 +104,7 @@ export async function updateAccount(db:DatabaseService,input:Record<string,unkno
       await query("UPDATE autosnap_users SET salt=$1,password_hash=$2 WHERE id=$3",[pass.salt,pass.hash,id]);
       await query("DELETE FROM autosnap_sessions WHERE user_id=$1",[id]);
     }
+    return {role:row!.role};
   });
 }
 

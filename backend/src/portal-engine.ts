@@ -1,3 +1,4 @@
+import {parameterValue} from "./endpoint-config";
 import type {Parameter,AuthWorkflow} from "./endpoint-config";
 import {resolveRequestPath} from "./request-builder";
 import {authenticationWorkflow,executeWorkflow,type AuthStage} from "./auth-workflow";
@@ -21,8 +22,8 @@ export {normalizedParameterName};
 export {resolveRequestPath};
 type RegistrationStep={portalUrl:string;path:string;body:Record<string,unknown>;externalId:string};
 type ProgressReporter=(stage:string,status:"running"|"completed"|"failed",detail?:string)=>Promise<void>;
-type PortalInput={authFlow?:"unknown"|"b2b"|"b2b2c"|"none";workflow?:AuthWorkflow;omitBody?:boolean;bodyText?:string;serviceName?:string;parameters?:Record<string,unknown>;parameterDefinitions?:Parameter[];portalUrl:string;path:string;method:string;body:Record<string,unknown>;client:RecordRow;user:RecordRow;externalId:string;extraHeaders:Record<string,string>;registration?:RegistrationStep|null;negativeAccessToken?:boolean;signal?:AbortSignal;onProgress?:ProgressReporter};
-type ExecutePolicy={bodyText?:string;omitBody?:boolean;expectedRelative?:string;optionalHeaders?:string[];user?:RecordRow};
+type PortalInput={authFlow?:"unknown"|"b2b"|"b2b2c"|"none";workflow?:AuthWorkflow;omitBody?:boolean;bodyText?:string;serviceName?:string;parameters?:Record<string,unknown>;qualifiedParameters?:boolean;parameterDefinitions?:Parameter[];portalUrl:string;path:string;method:string;body:Record<string,unknown>;client:RecordRow;user:RecordRow;externalId:string;extraHeaders:Record<string,string>;registration?:RegistrationStep|null;negativeAccessToken?:boolean;signal?:AbortSignal;onProgress?:ProgressReporter};
+type ExecutePolicy={qualified?:boolean;definitions?:Parameter[];bodyText?:string;omitBody?:boolean;expectedRelative?:string;optionalHeaders?:string[];user?:RecordRow};
 const value=(row:RecordRow,key:string)=>String(row.data[key]??"");
 export function aspiActivityDownloadUrl(activityId:string){
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(activityId))throw new Error("Activity ID ASPI tidak valid.");
@@ -226,7 +227,7 @@ export class PortalEngine{
       const {profile,nodes}=authenticationWorkflow({authFlow:input.authFlow??"b2b",workflow:input.workflow,parameters:input.parameterDefinitions??[]});
       if(input.negativeAccessToken&&profile.token==="none")throw new AspiAutomationError("PRECONDITION_FAILED","Tes token tidak berlaku tanpa autentikasi.");
       if(input.negativeAccessToken&&input.registration)throw new AspiAutomationError("PRECONDITION_FAILED","Tes negatif tidak menjalankan registrasi atau memperbaiki payload otomatis.");
-      const signingPath=resolveRequestPath(input.path,input.parameterDefinitions??[],input.parameters??{});
+      const signingPath=resolveRequestPath(input.path,input.parameterDefinitions??[],input.parameters??{},input.qualifiedParameters);
       const omitBody=input.omitBody||["GET","HEAD"].includes(input.method);
       const acquired=await this.sessions.getAuthenticatedContext(input.user,new URL(targetUrl).hostname,async page=>{
         await page.goto(targetUrl,{waitUntil:"domcontentloaded",timeout:60000});
@@ -294,11 +295,11 @@ export class PortalEngine{
           serviceSignature=successful(result,"signature","Signature Service tidak menghasilkan signature.");
         },
         api_request:async()=>{
-          target=await execute(page!,targetUrl,input.path,input.method,headersFor(serviceSignature,input.externalId),serviceBody,input.parameters,{expectedRelative:signingPath,omitBody,bodyText:omitBody?undefined:rawBodyText});
+          target=await execute(page!,targetUrl,input.path,input.method,headersFor(serviceSignature,input.externalId),serviceBody,input.parameters,{qualified:input.qualifiedParameters,definitions:input.parameterDefinitions,expectedRelative:signingPath,omitBody,bodyText:omitBody?undefined:rawBodyText});
         }
       };
       await executeWorkflow(nodes,Object.fromEntries(nodes.map(node=>[node.stage,async()=>{
-        const detail=node.stage==="api_request"?`${input.serviceName??input.path} — ${input.method} ${input.path}`:node.stage==="access_token"?(profile.token==="provided"?"Token tersimpan milik client terpilih":"Access Token B2B"):node.stage==="customer_token"?"Customer token dari consent User SNAP terpilih":undefined;
+        const detail=node.stage==="api_request"?`${input.serviceName??input.path} - ${input.method} ${input.path}`:node.stage==="access_token"?(profile.token==="provided"?"Token tersimpan milik client terpilih":"Access Token B2B"):node.stage==="customer_token"?"Customer token dari consent User SNAP terpilih":undefined;
         const sentBefore=completedRequests.length;
         const run=async()=>{await report(node.stage,"running",detail);await handlers[node.stage]();await report(node.stage,"completed",detail);};
         try{await run();}
@@ -385,9 +386,13 @@ export class PortalEngine{
         formRetries++;
       }
     }
-    for(const [name,entry] of Object.entries(parameters??{}))await this.forms.fillParameter(operation,name,typeof entry==="object"?JSON.stringify(entry):String(entry));
+    const entries = (policy.definitions ?? []).flatMap(p => {
+      const value = parameterValue(parameters ?? {},p,policy.qualified);
+      return value === undefined ? [] : [{name:p.name,location:p.in,value}];
+    });
+    for(const {name,location,value} of entries)await this.forms.fillParameter(operation,name,typeof value==="object"?JSON.stringify(value):String(value),location);
     for(const [name,entry] of Object.entries(headers)){
-      try{await this.forms.fillParameter(operation,name,entry);}
+      try{await this.forms.fillParameter(operation,name,entry,"header");}
       catch(error){
         const optional=policy.optionalHeaders?.some(item=>item.toLowerCase()===name.toLowerCase());
         if(!(optional&&error instanceof AspiAutomationError&&error.outcome==="FORM_FIELD_NOT_FOUND"))throw error;
@@ -431,7 +436,7 @@ export class PortalEngine{
     page.on("console", onConsole);
     let captured: PlaywrightResponse;
     try {
-      captured = await captureTargetResponse(page, method, path.replace(/\{[^}]+\}/g,match=>encodeURIComponent(String(parameters?.[match.slice(1,-1)]??match))), () => executeButton.click());
+      captured = await captureTargetResponse(page, method, (policy.expectedRelative ?? path).split("?")[0], () => executeButton.click());
     } catch (error) {
       if (error instanceof AspiAutomationError && error.outcome === "FORM_NOT_READY") {
         const diagnostic = await this.forms.diagnostic(operation);
@@ -455,9 +460,9 @@ export class PortalEngine{
     const requestHeaders=await captured.request().allHeaders(),verification=this.verifyHeaders(headers,requestHeaders),raw=await captured.text().catch(()=>"");let parsed:unknown=raw;try{parsed=JSON.parse(raw);}catch{}
     const actualUrl=new URL(captured.url());
     if(policy.expectedRelative)verification.push({label:"Canonical request path",passed:actualUrl.pathname+actualUrl.search===policy.expectedRelative,detail:"Method/path/query aktual harus sama dengan input Signature Service.",sensitive:false});
-    for(const [name,expected]of Object.entries(parameters??{})){
-      const actual=requestHeaders[name.toLowerCase()]??actualUrl.searchParams.get(name);
-      const isPath=path.includes(`{${name}}`);
+    for(const {name,location,value:expected} of entries){
+      const actual=location==="header"?requestHeaders[name.toLowerCase()]:actualUrl.searchParams.get(name);
+      const isPath=location==="path";
       const passed=isPath?actualUrl.pathname.includes(encodeURIComponent(String(expected))):actual===String(expected);
       verification.push({label:`Parameter ${name}`,passed,detail:passed?"Parameter terkirim sesuai konfigurasi.":"Parameter aktual tidak sesuai konfigurasi.",sensitive:/token|secret|password|key|account|card/i.test(name)});
     }
@@ -468,7 +473,7 @@ export class PortalEngine{
     const status=captured.status(),outcome=classifyHttpOutcome(status,parsed);
     const storedUrl=new URL(captured.url());
     for(const name of storedUrl.searchParams.keys())storedUrl.searchParams.set(name,"[REDACTED]");
-    for(const [name,entry]of Object.entries(parameters??{}))if(path.includes(`{${name}}`))storedUrl.pathname=storedUrl.pathname.replace(encodeURIComponent(String(entry)),"[REDACTED]");
+    for(const {location,value} of entries)if(location==="path")storedUrl.pathname=storedUrl.pathname.replace(encodeURIComponent(String(value)),"[REDACTED]");
     const safeHeaders={...requestHeaders};for(const name of Object.keys(safeHeaders))if(name.startsWith(":"))delete safeHeaders[name];
     return {status,outcome,body:parsed,request:{name:path,method,path,portalUrl:url,httpStatus:status,actualUrl:storedUrl.toString(),automationChecks:verification,headers:redact(safeHeaders)}};
   }

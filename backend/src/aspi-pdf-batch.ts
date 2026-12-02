@@ -105,7 +105,7 @@ export async function collectActivityPdfs(input:BatchInput):Promise<PdfEvidence[
         const code=match.result==="ACTIVITY_AMBIGUOUS"?"ACTIVITY_AMBIGUOUS":"ACTIVITY_NOT_FOUND";
         const detail=match.candidates.length
           ?`${code}: ${match.candidates.length} kandidat untuk ${path} (${match.candidates.map(item=>`${item.service}/${item.activityId}`).join("; ")}). PDF tidak dikaitkan secara sembarang.`
-          :listingError||`${code}: Activity ID unik untuk ${path} belum ditemukan (aliases: ${match.aliases.join(", ")||"—"}; fresh rows: ${match.fresh}).`;
+          :listingError||`${code}: Activity ID unik untuk ${path} belum ditemukan (aliases: ${match.aliases.join(", ")||"-"}; fresh rows: ${match.fresh}).`;
         results[index]=failure(path,detail);
       }
       else{

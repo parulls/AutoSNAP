@@ -109,7 +109,7 @@ export default function DocumentationImport({users,endpoint,service,api,reload,o
                 <div><dt>Parameter</dt><dd>{config.parameters?.length??0} dari dokumentasi</dd></div>
               </dl>
               {missing.length>0&&<p className="helper">Perlu dilengkapi: {missing.join(", ")}.</p>}
-              <button type="button" className="text-button" aria-expanded={overrides} disabled={busy} onClick={()=>setOverrides(!overrides)}>{overrides?"Tutup pengaturan":"Ubah konfigurasi"}</button>
+              <div className="configuration-actions"><button type="button"className="text-button" aria-expanded={overrides} disabled={busy} onClick={() => setOverrides(!overrides)}> {overrides ? "Tutup pengaturan" : "Ubah konfigurasi"}</button></div>
               {(overrides||missing.length>0)&&<div className="documentation-config-fields">
                 {(overrides||config.authFlow==="unknown")&&<label className="form-field"><span>Autentikasi *</span>
                   <select required aria-label="Autentikasi import" disabled={busy} value={config.authFlow==="b2b2c"?"":config.authFlow} onChange={event=>setConfig("authFlow",event.target.value)}>

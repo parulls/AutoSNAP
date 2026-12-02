@@ -264,7 +264,7 @@ export class RunEvidenceService{
       ? `${evaluation.detail} Bukti PDF ${count}/${plan.operations.length} tersimpan. Outcome tetap FAILED karena validasi HTTP sebelumnya tidak sesuai.`
       : complete
         ? `HTTP sesuai expected. Bukti PDF ${count}/${plan.operations.length} tersimpan. Outcome: PASSED.`
-        : `HTTP sesuai expected. Bukti PDF ${count}/${plan.operations.length} tersimpan. Outcome: COMPLETED. Belum tersedia: ${missing.map(item=>item.path).join(", ")||"—"}.`;
+        : `HTTP sesuai expected. Bukti PDF ${count}/${plan.operations.length} tersimpan. Outcome: COMPLETED. Belum tersedia: ${missing.map(item=>item.path).join(", ")||"-"}.`;
     let checkpoint=object(request.checkpoint)&&Array.isArray(request.checkpoint.stages)?structuredClone(request.checkpoint) as RunCheckpoint:{version:1 as const,stages:[]};
     if(complete){
       checkpoint=markStage(checkpoint,"evidence","COMPLETED",`${count}/${plan.operations.length} PDF resmi tersimpan`);

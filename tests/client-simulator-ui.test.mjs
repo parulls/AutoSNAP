@@ -36,14 +36,20 @@ test("client simulator uses a scenario name and API services live in master data
     let releaseRun = () => {};
     const holdRun = new Promise(resolve => { releaseRun = resolve; });
     let runs = 0;
-    let cancelSeen = false;
+    let cancelSeen = false, failProgress = false, failRefresh = false;
+    let recoveredId = "";
     browser = await chromium.launch({ executablePath: chrome, headless: true });
     const page = await browser.newPage();
     page.on("dialog", dialog => dialog.accept());
     await page.route("**/api/autosnap", async route => {
       const input = route.request().method() === "POST" ? route.request().postDataJSON() : {};
       let data;
-      if (!input.action) data = { user: { id: "admin", username: "qa", role: "admin", active: true }, records, runs: [], scenarios: [], operators: [] };
+      if(!input.action && failRefresh){failRefresh=false;return route.fulfill({status:503,contentType:"application/json",body:'{"error":"Refresh gagal"}'});}
+      if(input.action==="getProgress" && failProgress)return route.fulfill({status:503,contentType:"application/json",body:'{"error":"Polling gagal"}'});
+      if(input.action==="getRun"){
+        recoveredId=input.id;
+        data={run:{id:input.id,mode:"client_sim",status:"COMPLETED",operator_id:"admin",created_at:now,request:{},response:{},notes:"Fixture"}};
+      } else if (!input.action) data = { user: { id: "admin", username: "qa", role: "admin", active: true }, records, runs: [], scenarios: [], operators: [] };
       else if (input.action === "getHistory" || input.action === "aspiBusy" || input.action === "getProgress") data = input.action === "aspiBusy" ? { busyUserIds: [] } : input.action === "getProgress" ? { status: "completed", stage: "finished", steps: [] } : history;
       else if (input.action === "save") {
         assert.equal(input.kind, "sim_service");
@@ -69,7 +75,7 @@ test("client simulator uses a scenario name and API services live in master data
         assert.equal(input.testType, undefined);
         assert.equal(Number(input.overrides?.expectedHttpStatus), 200);
         if (runs === 1) await holdRun;
-        data = { ok: true, status: "COMPLETED", activityName: "Bank SUMUT - Create VA Updated - Lainnya - Create VA Updated", pdfReady: false };
+        data = { ok: true, id:"simulated-run", status: "COMPLETED", activityName: "Bank SUMUT - Create VA Updated - Lainnya - Create VA Updated", pdfReady: false };
       } else if (input.action === "cancelRun") {
         cancelSeen = true;
         data = { ok: true };
@@ -94,7 +100,7 @@ test("client simulator uses a scenario name and API services live in master data
     const detail = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "Bank SUMUT" }) });
     await detail.getByText("Belum ada API Service pada penyedia ini.", { exact: true }).waitFor();
     await detail.getByRole("button", { name: "Tambah API Service", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: /API Service —/ });
+    const dialog = page.getByRole("dialog", { name: /API Service -/ });
     assert.equal(await dialog.getByLabel("Penyedia Client Simulator").inputValue(), "Bank SUMUT");
     await dialog.getByLabel("Nama API Service *").fill("Create VA");
     await dialog.getByLabel("Endpoint *").fill("/api/v1.0/transfer-va/create-va");
@@ -114,7 +120,7 @@ test("client simulator uses a scenario name and API services live in master data
     assert.equal(await page.getByText("menekan Send satu kali").count(), 0);
     await page.getByRole("heading", { name: "Form Testing" }).waitFor();
     const userOptions = await page.getByLabel("User SNAP").locator("option").allTextContents();
-    assert.equal(userOptions.includes("ulitesting"), true);
+    assert.equal(userOptions.includes("QA SNAP"), true);
     assert.equal(userOptions.some(option => option.includes("@")), false);
     const scenarioOptions = await page.getByLabel("Skenario Pengujian").locator("option").allTextContents();
     assert.deepEqual(scenarioOptions, ["Pilih Skenario", "Lainnya", "Access Token Invalid", "Unauthorized . Signature", "Unauthorized . Unknown Client", "Cannot use the same X-EXTERNAL-ID"]);
@@ -158,14 +164,23 @@ test("client simulator uses a scenario name and API services live in master data
     await page.getByLabel("Expected HTTP Status Lainnya").fill("200");
     assert.match(await page.getByLabel("Nama layanan di portal ASPI").inputValue(), /Bank SUMUT - Create VA Updated - /);
     await page.getByRole("button", { name: "Jalankan Testing", exact: true }).click();
+    failProgress=true;
+    await page.getByText(/Koneksi progres terganggu/).waitFor();
+    failProgress=false;
     await page.getByRole("button", { name: "Batalkan pengujian", exact: true }).click();
     for (let i = 0; i < 30 && !cancelSeen; i++) await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(cancelSeen, true);
+    failRefresh=true;
     releaseRun();
     const logDialog=page.getByRole("dialog",{name:"Proses pengujian"});
     await logDialog.getByRole("button", { name: "Tutup", exact: true }).waitFor({state:"visible"});
     await logDialog.getByRole("button", { name: "Tutup", exact: true }).click();
     await logDialog.waitFor({ state: "hidden" });
+    await page.getByRole("button",{name:"Muat ulang hasil"}).click();
+    await page.getByRole("dialog").waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(recoveredId,"simulated-run");
+    assert.equal(runs,1);
     await page.getByRole("button", { name: "Jalankan Testing", exact: true }).click();
     await page.getByRole("dialog",{name:"Proses pengujian"}).getByRole("button", { name: "Tutup", exact: true }).click();
     await page.getByRole("dialog",{name:"Proses pengujian"}).waitFor({ state: "hidden" });

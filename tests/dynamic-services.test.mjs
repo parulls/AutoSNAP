@@ -32,6 +32,20 @@ test("Swagger parser selects exact operation, resolves local refs and never gues
   const unknown=structuredClone(spec);unknown.paths["/api/v1.0/custom"]=unknown.paths["/api/v1.0/transfer-va/update-va"];delete unknown.paths["/api/v1.0/transfer-va/update-va"];
   assert.equal(parseOperation(unknown,url,catalog).code,"");
 });
+test("operation parameters override path defaults and preserve overlapping locations",()=>{
+  const copy=structuredClone(spec);
+  const path=copy.paths["/api/v1.0/transfer-va/update-va"];
+  path.parameters=[{name:"merchantId",in:"query",required:false,type:"string"},{name:"merchantId",in:"header",type:"string"}];
+  const operation=path.put;
+  operation.parameters=operation.parameters.filter(item=>item.name!=="merchantId");
+  operation.parameters.push({name:"merchantId",in:"query",required:true,type:"string"});
+  const parsed=parseOperation(copy,url,catalog);
+  const matching=parsed.config.parameters.filter(item=>item.name==="merchantId");
+  assert.equal(matching.length,2);
+  assert.equal(matching.find(p=>p.in==="query").required,true);
+  validateConfig(parsed.config);
+  assert.equal(resolveRequestPath("/items",matching,{"header:merchantid":"H","query:merchantId":"Q"},true),"/items?merchantId=Q");
+});
 test("required nested fields, enum and response schema are independently validated",()=>{
   const draft=parseOperation(spec,url,catalog);assert.ok(schemaErrors({},draft.config.requestSchema).length);
   assert.ok(schemaErrors({virtualAccountNo:123},draft.config.requestSchema).length);

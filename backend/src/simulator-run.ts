@@ -58,7 +58,7 @@ function signatureHitError(kind:"auth"|"service",raw:string,httpStatus:number|nu
   const label=kind==="auth"?"Signature Authentication":"Signature Service";
   if(httpStatus===401||httpStatus===403)return `${label} ditolak ${target} (HTTP ${httpStatus}${detail?` ${detail}`:""}). Server menolak akses.`;
   if(httpStatus===400)return `${label} ditolak ${target} (HTTP 400${detail?` ${detail}`:""}). Periksa Client Secret, Access Token, EndpointUrl (path API Service), dan Request Body yang ditandatangani.`;
-  return `${label} tidak mengembalikan signature (HTTP ${httpStatus??"—"} ${target}${detail?` ${detail}`:""}).`;
+  return `${label} tidak mengembalikan signature (HTTP ${httpStatus??"-"} ${target}${detail?` ${detail}`:""}).`;
 }
 
 function signatureAuthMaterial(provider:RecordRow){
@@ -257,7 +257,7 @@ export async function runClientSimulator(db:DatabaseService,records:RecordRow[],
   durable=true;
 
   await cancelled();
-  await report("signature_auth","running",accessViaAspi?`${aspiServiceName} — Signature Authentication lewat halaman Keamanan ASPI`:`${aspiServiceName} — Signature Access Token ${accessMode}`);
+  await report("signature_auth","running",accessViaAspi?`${aspiServiceName} - Signature Authentication lewat halaman Keamanan ASPI`:`${aspiServiceName} - Signature Access Token ${accessMode}`);
   const accessSign=await resolveAccessTokenSignature(provider,accessMode,clientId,timestamp,signer);
   steps.push({stage:"signature_access_token",mode:accessSign.mode,httpStatus:accessSign.httpStatus,response:accessSign.response,ok:true});
   await report("signature_auth","completed",`Signature Access Token ${accessSign.mode}`);
@@ -270,7 +270,7 @@ export async function runClientSimulator(db:DatabaseService,records:RecordRow[],
     if(accessSign.signature)tokenHeaders["X-SIGNATURE"]=accessSign.signature;
     const tokenPayload={grantType:"client_credentials",additionalInfo:{}};
     const tokenBody=JSON.stringify(tokenPayload);
-    await report("access_token","running",accessSign.signature?`${tokenUrl} — X-SIGNATURE dari Signature Authentication`:`${tokenUrl}`);
+    await report("access_token","running",accessSign.signature?`${tokenUrl} - X-SIGNATURE dari Signature Authentication`:`${tokenUrl}`);
     const tokenResult=await httpJson(tokenUrl,"POST",tokenHeaders,tokenBody);
     steps.push({stage:"access_token",uri:tokenUrl,httpStatus:tokenResult.httpStatus,request:{headers:redact(tokenHeaders),body:tokenPayload},response:redact(tokenResult.body)});
     const tokenBodyObj=tokenResult.body&&typeof tokenResult.body==="object"?tokenResult.body as Record<string,unknown>:{};
@@ -310,16 +310,16 @@ export async function runClientSimulator(db:DatabaseService,records:RecordRow[],
 
   let aspiTimestamp=timestamp;
   if(duplicateReuse){
-    await report("signature_service","running",`${method} ${relative} — signature baseline langsung ke bank`);
+    await report("signature_service","running",`${method} ${relative} - signature baseline langsung ke bank`);
     const baselineSign=await resolveServiceSignature(provider,serviceMode,{method,relative,token:accessToken,body:signedBody,timestamp},signer);
     steps.push({stage:"signature_service",mode:baselineSign.mode,httpStatus:baselineSign.httpStatus,response:baselineSign.response,ok:true,purpose:"duplicate_baseline"});
     if(!baselineSign.signature)throw {error:"X-SIGNATURE kosong untuk baseline External ID. Isi Client Secret dengan mode FUNCTION, atau URL signature HIT_API.",status:400};
-    await report("signature_service","completed",`Signature Service ${baselineSign.mode} — baseline`);
+    await report("signature_service","completed",`Signature Service ${baselineSign.mode} - baseline`);
     const baselineHeaders=buildServiceHeaders(timestamp,baselineSign.signature,accessToken,partnerId);
     await cancelled();
     baselinePhase="BASELINE_SEND_STARTED";
     await db.query("UPDATE autosnap_runs SET notes=$1, request_json=request_json || $2::jsonb WHERE id=$3",[`${activityName}. Baseline External ID sedang dikirim langsung ke bank.`,JSON.stringify({baselinePhase,idempotency:{externalId,serviceId:service.id,partnerId,timestamp}}),runId]);
-    await report("api_request","running",`${serviceUrl} — baseline bank X-EXTERNAL-ID ${externalId}`);
+    await report("api_request","running",`${serviceUrl} - baseline bank X-EXTERNAL-ID ${externalId}`);
     let baselineResult:{httpStatus:number;body:unknown};
     try{
       baselineResult=await httpJson(serviceUrl,method,baselineHeaders,method==="GET"||method==="HEAD"?undefined:signedBody);
@@ -344,7 +344,7 @@ export async function runClientSimulator(db:DatabaseService,records:RecordRow[],
     aspiTimestamp=ensureFutureTimestamp(tsConfig,undefined,"positive",new Date(Date.now()+60_000));
   }
 
-  await report("signature_service","running",serviceViaAspi?`${method} ${relative} — Signature Service lewat halaman Keamanan ASPI`:`${method} ${relative}`);
+  await report("signature_service","running",serviceViaAspi?`${method} ${relative} - Signature Service lewat halaman Keamanan ASPI`:`${method} ${relative}`);
   let sentToken=accessToken;
   if(scenario.mutation==="ACCESS_TOKEN")sentToken=replacementAccessToken(accessToken);
   // HIT_API / ASPI signature-service validates AccessToken. Negative token mutation must not break signing.
@@ -353,7 +353,7 @@ export async function runClientSimulator(db:DatabaseService,records:RecordRow[],
   const signingToken=scenario.mutation==="ACCESS_TOKEN"&&remoteSigning?accessToken:sentToken;
   const serviceSign=await resolveServiceSignature(provider,serviceMode,{method,relative,token:signingToken,body:signedBody,timestamp:aspiTimestamp},signer);
   steps.push({stage:"signature_service",mode:serviceSign.mode,httpStatus:serviceSign.httpStatus,response:serviceSign.response,ok:true,purpose:duplicateReuse?"aspi_duplicate":"service"});
-  await report("signature_service","completed",scenario.mutation==="ACCESS_TOKEN"&&remoteSigning?`Signature Service ${serviceSign.mode} — token valid untuk signing; token invalid hanya ke API Service`:`Signature Service ${serviceSign.mode}`);
+  await report("signature_service","completed",scenario.mutation==="ACCESS_TOKEN"&&remoteSigning?`Signature Service ${serviceSign.mode} - token valid untuk signing; token invalid hanya ke API Service`:`Signature Service ${serviceSign.mode}`);
   if(!serviceSign.signature)throw {error:"X-SIGNATURE kosong. Isi Client Secret dengan mode FUNCTION, atau URL signature HIT_API.",status:400};
   let sentSignature=serviceSign.signature;
   if(scenario.mutation==="ACCESS_TOKEN"&&remoteSigning){
@@ -370,7 +370,7 @@ export async function runClientSimulator(db:DatabaseService,records:RecordRow[],
   dispatch="SEND_STARTED";
   const aspiPhase="ASPI_SEND_STARTED";
   await db.query("UPDATE autosnap_runs SET notes=$1, request_json=request_json || $2::jsonb WHERE id=$3",[`${activityName}. Send ASPI sudah dimulai. Jika proses terputus, transaksi mungkin sudah terkirim dan tidak boleh dikirim ulang.`,JSON.stringify({dispatch,aspiPhase,baselinePhase}),runId]);
-  await report("api_request","running",duplicateReuse?`${aspiServiceName} — request kedua External ID sama lewat ASPI`:`${aspiServiceName} — mengisi form ASPI lalu menunggu Download.`);
+  await report("api_request","running",duplicateReuse?`${aspiServiceName} - request kedua External ID sama lewat ASPI`:`${aspiServiceName} - mengisi form ASPI lalu menunggu Download.`);
   const portal=await gateway.submit(snapUser,{
     serviceName:aspiServiceName,
     uri:serviceUrl,
@@ -494,7 +494,7 @@ export async function runClientSimulator(db:DatabaseService,records:RecordRow[],
     }
   }
   const evaluationStep=status==="FAILED"||status==="AUTOMATION_ERROR"||status==="VALIDATION_ERROR"?"failed":"completed";
-  await report("evaluation",evaluationStep,`${status} — ${requestJson.evaluation.detail}`);
+  await report("evaluation",evaluationStep,`${status} - ${requestJson.evaluation.detail}`);
   if(pdfReady)await report("pdf_store","completed","PDF resmi ASPI tersimpan.");
   else if(pdfError)await report("pdf_store","failed",pdfError);
   return {ok:true,id:runId,status,httpStatus,responseCode,matched:evaluation.matched,activityName,pdfReady,pdfError,aspiActivities,steps:requestJson.steps,request:redact(requestJson),response:redact(portal.response),notes:noteFor(pdfReady,pdfError)};

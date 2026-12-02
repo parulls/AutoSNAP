@@ -27,7 +27,7 @@ function operationSpec(service: ApiServiceDocumentationData) {
     ...(security && { components: { securitySchemes: { serviceAuth: security } }, security: [{ serviceAuth: [] }] }),
     servers: [{ url: endpoint.origin }],
     paths: { [path]: { [service.method.toLowerCase()]: {
-      summary: service.name, description: service.description, operationId: service.code, parameters,
+      summary: service.name, operationId: service.code, parameters,
       ...(service.body.mode !== "none" && { requestBody: { content: { [bodyType]: { example: service.body.mode === "json" && service.body.template ? JSON.parse(service.body.template) : service.body.template } } } }),
       responses: Object.fromEntries([...responses].map(([status, lines]) => [status, {
         description: lines.join("\n\n"),

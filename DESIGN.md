@@ -208,9 +208,23 @@ Tabel menyediakan gulir horizontal di dalam panel. `DataTable` menampilkan skele
 
 ## Editor pengujian
 
-Katalog service dan editor berada berdampingan pada layar lebar. Di bawah 1001 px, katalog berada di atas editor. Method dan endpoint service ditampilkan sekali. Setiap skenario adalah panel yang dapat dibuka. Panel menampilkan nilai header dari Master Data, parameter URL bila service memilikinya, dan body bila service mengirim body. Perubahan pada panel hanya berlaku untuk eksekusi itu.
+Katalog service dan editor berada berdampingan pada layar lebar. Di bawah 1001 px, katalog berada di atas editor. Method dan endpoint ditampilkan sekali. Setiap skenario adalah panel yang dapat dibuka. Header di tab request hanya parameter yang diisi pada Master Data: nama dan deskripsi. Nilainya diisi pada skenario atau pada pengujian itu. Bila belum ada parameter, tab request tidak menampilkan request header. Parameter URL muncul bila service memilikinya, dan body muncul bila service mengirim body. Perubahan pada panel hanya berlaku untuk eksekusi itu.
 
 Ringkasan respons berisi hasil, waktu, dan ukuran. Perbandingan Expected HTTP dan Actual HTTP muncul bila hasil tidak sesuai. Tab header menampilkan pasangan key/value. Tab body menampilkan JSON yang diformat atau teks mentah serta kontrol salin. Bila ruang editor cukup lebar, request dan hasil berada berdampingan.
+
+## Bahasa visual
+
+Kanvas kerja memakai aurora indigo dan cyan yang lembut plus titik teknis beropacity rendah. Kartu putih tetap buram agar teks teknis mudah dibaca. Highlight dalam dan bayangan dua lapis memisahkan permukaan: kontrol memakai `--shadow-sm`, panel memakai `--shadow-card`, menu memakai `--shadow-popover`, dialog memakai `--shadow-modal`. Blur hanya pada dialog dan chip profil, bukan pada seluruh halaman.
+
+Tombol utama memakai gradien indigo ke violet, highlight dalam, bayangan berwarna, dan sapuan cahaya hanya saat hover. Tombol sekunder lebih tenang. Tombol bahaya tidak menyaingi aksi utama. Status sibuk tidak mengubah ukuran tombol.
+
+Kartu skenario mengambil warna dari Expected HTTP: 2xx emerald, 3xx biru, 4xx amber, 5xx rose. Garis kiri dan chip nomor mengikuti warna itu. Hover dan panel terbuka hanya mengubah bayangan dan border. Saat skenario sedang dikirim, garis kiri berdenyut. Badge PASSED atau FAILED tetap status canonical dan terpisah dari warna ekspektasi. Hasil lulus memakai wash emerald, hasil gagal memakai wash rose.
+
+Method HTTP ditampilkan sebagai chip kecil. Editor JSON memakai permukaan kode yang sedikit lebih dalam dari form.
+
+## Efek yang tidak dipakai
+
+Jangan memakai animasi looping saat aplikasi diam, neon penuh, glass pada seluruh layout, atau glow yang menggantikan focus ring. `prefers-reduced-motion` mematikan sapuan tombol, angkat hover, buka dialog, dan denyut skenario. Jangan menumpuk kartu di dalam kartu.
 
 ## Interaksi dan aksesibilitas
 

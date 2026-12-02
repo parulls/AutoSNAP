@@ -1,4 +1,4 @@
-import {MetadataError,object,type EndpointConfig,type Parameter} from "./endpoint-config";
+import {MetadataError,parameterValue,object,type EndpointConfig,type Parameter} from "./endpoint-config";
 import {randomInt} from "node:crypto";
 import {jsonDocumentError} from "./json-limit";
 
@@ -37,16 +37,19 @@ export function prepareBody(raw:unknown,method:string,config:EndpointConfig|null
   return {body:resolve(parsed) as Record<string,unknown>};
 }
 
-export function resolveRequestPath(path:string,definitions:Parameter[],parameters:Record<string,unknown>){
+export function resolveRequestPath(path:string,definitions:Parameter[],parameters:Record<string,unknown>,qualified=false){
   let resolved=path;
   for(const p of definitions.filter(p=>p.in==="path")){
-    const value=parameters[p.name];
+    const value=parameterValue(parameters,p,qualified);
     if(value===undefined||value===""||value==="."||value==="..")throw new MetadataError(`Path parameter ${p.name} wajib dan tidak boleh dot segment.`);
     resolved=resolved.replaceAll(`{${p.name}}`,encodeURIComponent(String(value)));
   }
   if(/\{[^}]+\}/.test(resolved))throw new MetadataError("Path parameter belum terisi atau belum didefinisikan pada dokumentasi.");
   if(!/^\/(?!\/)[^\s?#\\]+$/.test(resolved)||resolved.split("/").some(part=>part==="."||part===".."))throw new MetadataError("Path endpoint tidak aman.");
   const query=new URLSearchParams();
-  for(const p of definitions.filter(p=>p.in==="query"))if(parameters[p.name]!==undefined&&parameters[p.name]!=="")query.append(p.name,String(parameters[p.name]));
+  for(const p of definitions.filter(p=>p.in==="query")){
+    const value=parameterValue(parameters,p,qualified);
+    if(value!==undefined&&value!=="")query.append(p.name,String(value));
+  }
   return resolved+(query.size?`?${query}`:"");
 }

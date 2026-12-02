@@ -1,4 +1,4 @@
-import type { DatabaseService } from "./database.service";
+import { transactionSession, type DbSession, type DatabaseService } from "./database.service";
 import { assertAssignablePrivileges, normalizedPrivileges, privilegeKeys, type PrivilegeKey } from "./privileges";
 import { replaceServiceGrants } from "./api-service-store";
 
@@ -23,7 +23,7 @@ function slug(name: string) {
   return base;
 }
 
-async function serviceIdsOf(db: DatabaseService, roleId: string) {
+async function serviceIdsOf(db: DbSession, roleId: string) {
   const rows = await db.query<{ service_id: string }>("SELECT service_id FROM autosnap_role_services WHERE role_id=$1 ORDER BY service_id", [roleId]);
   return rows.map(row => row.service_id);
 }
@@ -46,24 +46,28 @@ export async function listRoles(db: DatabaseService): Promise<RoleView[]> {
   return roles.map(role => view(role, links.filter(link => link.role_id === role.id).map(link => link.service_id)));
 }
 
-export async function roleById(db: DatabaseService, id: string) {
+export async function roleById(db: DbSession, id: string) {
   const role = await db.one<{ id: string; name: string; description: string; system: boolean; privileges: unknown }>("SELECT id,name,description,system,privileges FROM autosnap_roles WHERE id=$1", [id]);
   if (!role) fail("Peran tidak ditemukan.", 404);
   return view(role, await serviceIdsOf(db, role.id));
 }
 
 /** Copies the role's menus onto the user. Service grants follow the role, except Admin who can run every service. */
-export async function applyRoleAccess(db: DatabaseService, userId: string, roleId: string, actor: Actor) {
-  const role = await roleById(db, roleId);
-  if (role.id === "admin" && actor.role !== "admin") fail("Hanya admin yang boleh menetapkan peran Admin.", 403);
-  if (actor.role !== "admin") assertAssignablePrivileges(actor, role.privileges);
-  await db.query("UPDATE autosnap_users SET role=$1,privileges=$2::jsonb WHERE id=$3", [role.id, JSON.stringify(role.privileges), userId]);
-  await writeServiceAccess(db, userId, role, actor.id);
-  return role;
+export async function applyRoleAccess(db: DbSession, userId: string, roleId: string, actor: Actor) {
+  return db.transaction(async query => {
+    const session = transactionSession(query);
+    await query("SELECT id FROM autosnap_roles WHERE id=$1 FOR SHARE", [roleId]);
+    const role = await roleById(session, roleId);
+    if (role.id === "admin" && actor.role !== "admin") fail("Hanya admin yang boleh menetapkan peran Admin.", 403);
+    if (actor.role !== "admin") assertAssignablePrivileges(actor, role.privileges);
+    await query("UPDATE autosnap_users SET role=$1,privileges=$2::jsonb WHERE id=$3", [role.id, JSON.stringify(role.privileges), userId]);
+    await writeServiceAccess(session, userId, role, actor.id);
+    return role;
+  });
 }
 
 /** Admin clears individual grants. A role without API Workspace leaves existing grants untouched. */
-async function writeServiceAccess(db: DatabaseService, userId: string, role: RoleView, actorId: string) {
+async function writeServiceAccess(db: DbSession, userId: string, role: RoleView, actorId: string) {
   if (role.allServices) {
     await replaceServiceGrants(db, userId, [], actorId);
     return;
@@ -72,8 +76,8 @@ async function writeServiceAccess(db: DatabaseService, userId: string, role: Rol
   await replaceServiceGrants(db, userId, role.serviceIds, actorId);
 }
 
-async function syncMembers(db: DatabaseService, role: RoleView, actorId: string) {
-  const users = await db.query<{ id: string }>("SELECT id FROM autosnap_users WHERE role=$1", [role.id]);
+async function syncMembers(db: DbSession, role: RoleView, actorId: string) {
+  const users = await db.query<{ id: string }>("SELECT id FROM autosnap_users WHERE role=$1 ORDER BY id FOR UPDATE", [role.id]);
   for (const user of users) {
     await db.query("UPDATE autosnap_users SET privileges=$1::jsonb WHERE id=$2", [JSON.stringify(role.privileges), user.id]);
     await writeServiceAccess(db, user.id, role, actorId);
@@ -101,7 +105,7 @@ export async function saveRole(db: DatabaseService, input: Record<string, unknow
   const now = new Date().toISOString();
   const id = existing?.id ?? slug(name);
   if (!id) fail("Nama peran sudah dipakai oleh peran bawaan.");
-  await db.transaction(async query => {
+  return db.transaction(async query => {
     if (!existing) {
       // Serialize creators before counting, including the three seeded system roles.
       await query("SELECT id FROM autosnap_roles WHERE id='admin' FOR UPDATE");
@@ -119,10 +123,11 @@ export async function saveRole(db: DatabaseService, input: Record<string, unknow
       await query("DELETE FROM autosnap_role_services WHERE role_id=$1", [id]);
       for (const serviceId of serviceIds) await query("INSERT INTO autosnap_role_services (role_id,service_id) VALUES ($1,$2)", [id, serviceId]);
     }
+    const session = transactionSession(query);
+    const saved = await roleById(session, id);
+    await syncMembers(session, saved, actor.id);
+    return saved;
   });
-  const saved = await roleById(db, id);
-  await syncMembers(db, saved, actor.id);
-  return saved;
 }
 
 export async function deleteRole(db: DatabaseService, input: Record<string, unknown>, actor: Actor) {

@@ -684,7 +684,7 @@ export async function runClientSimulatorOnPage(page: Page, form: ClientSimulator
   }
   await beat?.();
   if (signal?.aborted) throw Error("Pengujian dibatalkan pengguna.");
-  await note("api_request", "running", `${form.serviceName} — Send di form ASPI. Menunggu response.`);
+  await note("api_request", "running", `${form.serviceName} - Send di form ASPI. Menunggu response.`);
   const observed: { url: string; status: number }[] = [];
   const observedRequests: { url: string; externalId: string; partnerId: string }[] = [];
   const onResponse = (response: { url: () => string; status: () => number }) => { observed.push({ url: response.url(), status: response.status() }); };
@@ -726,7 +726,7 @@ export async function runClientSimulatorOnPage(page: Page, form: ClientSimulator
     sentPartnerId: bankRequest?.partnerId || null,
     bankRequestUrl: bankRequest?.url || null,
   });
-  await note("api_request", "completed", `${form.serviceName} — response ${displayed.responseCode || "diterima"}${bankRequest?.externalId ? ` · X-EXTERNAL-ID terkirim ${bankRequest.externalId}` : ""}.`);
+  await note("api_request", "completed", `${form.serviceName} - response ${displayed.responseCode || "diterima"}${bankRequest?.externalId ? ` · X-EXTERNAL-ID terkirim ${bankRequest.externalId}` : ""}.`);
   await beat?.();
   await note("save_result", "running", "Save Result pada form ASPI. Send tidak diulang.");
   let saved: SaveResultOutcome;
@@ -774,7 +774,7 @@ export async function runClientSimulatorOnPage(page: Page, form: ClientSimulator
   let pdf: Buffer | null = null;
   let pdfError: string | null = null;
   try {
-    await note("pdf_download", "running", `${activity.service} — mengklik Download dan menunggu file PDF.`);
+    await note("pdf_download", "running", `${activity.service} - mengklik Download dan menunggu file PDF.`);
     pdf = await downloadClientSimulatorActivityPdf(page, activity);
     steps.push({ stage: "pdf_download", activityId: activity.activityId, bytes: pdf.length });
     await note("pdf_download", "completed", `PDF resmi ASPI ${pdf.length} byte.`);

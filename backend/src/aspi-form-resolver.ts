@@ -3,11 +3,13 @@ import type { Frame, Locator, Page } from "playwright-core";
 import { AspiAutomationError } from "./aspi-types";
 
 /** Normalize Swagger labels without turning their example/help text into a field name. */
-export function normalizedParameterName(entry: string): string {
+function parameterLabel(entry: string): string {
   const cleaned = entry.replaceAll("\u200B", "").replace(/\s+/g, " ").trim();
   const label = cleaned.split(/\s*\*\s*|\s+required\b|\s+string\b|\s+\(header\)|\s+-\s+/i, 1)[0];
-  return label.replace(/\s*-\s*/g, "-").replace(/\s+/g, "").toUpperCase();
+  return label.replace(/\s*-\s*/g, "-").replace(/\s+/g, "");
 }
+
+export function normalizedParameterName(entry:string) { return parameterLabel(entry).toUpperCase(); }
 
 type Scope = Page | Frame;
 const optional = new Set([
@@ -78,10 +80,19 @@ export class AspiFormResolver {
       await this.diagnostic(operation));
   }
 
-  async fillParameter(operation: Locator, name: string, value: string) {
+  async fillParameter(operation: Locator, name: string, value: string, location?: string) {
     const expected = normalizedParameterName(name);
     let controls = await this.controls(operation);
-    let match = controls.find(item => item.names.includes(expected));
+    const select = () => {
+      const named = location==="query" || location==="path"
+        ? controls.filter(item=>item.labels.includes(name))
+        : controls.filter(item=>item.names.includes(expected));
+      const located = location ? named.filter(item => item.location === location) : named;
+      if (located.length === 1) return located[0];
+      if (named.length === 1 && !named[0].location) return named[0];
+      return undefined;
+    };
+    let match = select();
     if (!match) {
       if (expected === "CONTENT-TYPE" && value.toLowerCase() === "application/json") {
         return { state: "swagger-managed" as const };
@@ -99,7 +110,7 @@ export class AspiFormResolver {
       if (/^try\s*it\s*out$/i.test(label)) {
         await this.activateTryOut(operation, name);
         controls = await this.controls(operation);
-        match = controls.find(item => item.names.includes(expected));
+        match = select();
       }
     }
     if (!match || !await match.control.isEditable().catch(() => false)) {
@@ -158,7 +169,7 @@ export class AspiFormResolver {
     return normalize(shown) === normalize(expected);
   }
 
-  private async controls(operation: Locator): Promise<{control: Locator; names: string[]}[]> {
+  private async controls(operation: Locator): Promise<{control: Locator; names: string[]; labels:string[]; location:string}[]> {
     const controls = operation.locator("input:not([type='hidden']),textarea,select");
     // One read-only DOM snapshot instead of 6–10 browser round trips per field.
     // Re-read on each fill so a Swagger re-render never leaves a cached stale control.
@@ -167,8 +178,9 @@ export class AspiFormResolver {
       const visible=rect.width>0&&rect.height>0&&style.visibility!=="hidden"&&style.visibility!=="collapse";
       const row=control.closest("tr,.parameter__item");
       const label=row?.querySelector(".parameters-col_name,.parameter__name,label,dt,th,td:first-child")?.textContent;
-      return {index,visible,names:[label,...["name","placeholder","aria-label","data-param-name"].map(name=>control.getAttribute(name))].filter((entry):entry is string=>!!entry)};
+      const location = row?.getAttribute("data-param-in") || control.getAttribute("data-location") || (row?.querySelector(".parameter__in")?.textContent ?? label)?.match(/\b(header|query|path|cookie)\b(?=\)?\s*$)/i)?.[1] || "";
+      return {index,visible,location:location.toLowerCase(),names:[label,...["name","placeholder","aria-label","data-param-name"].map(name=>control.getAttribute(name))].filter((entry):entry is string=>!!entry)};
     }));
-    return metadata.filter(item=>item.visible).map(item=>({control:controls.nth(item.index),names:[...new Set(item.names.map(normalizedParameterName).filter(Boolean))]}));
+    return metadata.filter(item=>item.visible).map(item=>({control:controls.nth(item.index),location:item.location,labels:item.names.map(parameterLabel),names:[...new Set(item.names.map(normalizedParameterName).filter(Boolean))]}));
   }
 }

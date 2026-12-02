@@ -7,6 +7,7 @@ export const privilegeKeys=[
   "user_management",
   "history_all",
   "api_workspace",
+  "workspace_sensitive_response",
 ] as const;
 export type PrivilegeKey=typeof privilegeKeys[number];
 export type AccountRole="admin"|"petugas"|string;
@@ -32,6 +33,7 @@ const legacyModule:Record<string,PrivilegeKey>={
   user_management_delete:"user_management",
   history_all:"history_all",
   api_workspace:"api_workspace",
+  workspace_sensitive_response:"workspace_sensitive_response",
 };
 
 /** `tester` remains the legacy stored value for petugas. Other ids are roles from autosnap_roles. */
@@ -93,4 +95,5 @@ export const privilegeLabels:Record<PrivilegeKey,string>={
   user_management:"User Management",
   history_all:"History Semua Pengguna",
   api_workspace:"API Workspace",
+  workspace_sensitive_response:"Lihat kredensial pada response langsung API Workspace",
 };

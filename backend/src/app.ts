@@ -1,3 +1,4 @@
+import { transactionSession } from "./database.service";
 import "reflect-metadata";
 import { saveConnection } from "./connection";
 import { accountInsight, createAccount, recaptchaPublicConfig, updateAccount, verifyPassword, verifyRecaptcha, type Operator } from "./accounts";
@@ -25,9 +26,9 @@ import { writeAudit } from "./audit-log";
 import { runClientSimulator } from "./simulator-run";
 import { ASPI_SERVICE_NAME_MAX, ClientSimulatorPortalError, clientSimulatorEvidenceOutcome, clientSimulatorRetryTarget, clientSimulatorServiceLabel, officialActivityId } from "./aspi-client-simulator";
 import { AspiAutomationError } from "./aspi-types";
-import { normalizeEndpointPath, normalizeHitApiPrivateKey, normalizeRsaPem, normalizeSignatureMode } from "./simulator-signing";
+import { assertCredentialProfile, normalizeCredentialSecrets } from "./credential-profile";
 import {DocumentationReader} from "./documentation-reader";
-import {validateConfig,configuredChecks,methods} from "./endpoint-config";
+import {validateConfig,configuredChecks,methods,parameterKey} from "./endpoint-config";
 import {prepareBody,resolveRequestPath,managedHeaders} from "./request-builder";
 import {assertOperationIdentity,resolveEndpoint,scenarioExpectation} from "./endpoint-resolver";
 import {authenticationWorkflow} from "./auth-workflow";
@@ -54,6 +55,11 @@ const value=(row:RecordRow|undefined,key:string)=>String(row?.data[key]??"");
 const codeFor=(raw:string|null|undefined,code:string)=>raw?.replace("xx",/^\d{2}$/.test(code)?code:"00")??null;
 function publicRecord(row:RecordRow){
   const data={...row.data};
+  if (row.kind === "snap_user") {
+    if (!data.email && data.username) data.email = data.username;
+    delete data.displayUsername;
+    delete data.username;
+  }
   if(row.kind==="sim_provider"){
     const clientId=String(data.clientId??"").trim();
     const legacyKey=String(data.clientKey??"").trim();
@@ -96,7 +102,7 @@ export class AutoSnapController {
       const column=/column "([^"]+)"(?: of relation "([^"]+)")?/i.exec(e.message??"");
       const columnName=column?.[1]??"";
       const relationName=column?.[2]||missing;
-      const workspace=/autosnap_api_/i.test(relationName)||/autosnap_api_/i.test(e.message??"");
+      const workspace=/autosnap_(?:api_|workspace_profile)/i.test(relationName)||/autosnap_(?:api_|workspace_profile)/i.test(e.message??"");
       const evidence=/evidence|lease/i.test(`${relationName} ${columnName}`);
       const errorText=workspace&&pgCode==="42P01"
         ?"Tabel API Workspace belum ada di database. Terapkan migrasi API Workspace, lalu muat ulang."
@@ -130,7 +136,14 @@ export class AutoSnapController {
       const [records,runs,scenarios,operators,roleRows]=await Promise.all([this.allRecords(),this.db.query<RunRow>("SELECT * FROM autosnap_runs WHERE operator_id=$1 ORDER BY created_at DESC LIMIT 500",[user.id]),this.catalog(),this.db.query<Operator>("SELECT id,name,email,username,role,active,privileges,created_at FROM autosnap_users WHERE ($1=TRUE OR id=$2) ORDER BY created_at",[canListUsers,user.id]),this.db.query<{id:string;name:string}>("SELECT id,name FROM autosnap_roles")]);
       const roleName=(role:string)=>roleRows.find(item=>item.id===role)?.name??(role==="admin"?"Admin":role==="petugas"?"Petugas":role);
       const account=(item:Operator)=>{const role=normalizeRole(item.role)??"petugas";return {...item,role,roleName:roleName(role),privileges:normalizedPrivileges(item.privileges,role),createdAt:item.created_at};};
-      return res.json({user:account(user),operators:operators.map(account),records:records.map(publicRecord),runs:runs.map(run=>({...run,request:run.request_json,response:run.response_json})),scenarios});
+      return res.json({user:account(user),operators:operators.map(account),records:records.map(row => {
+        const record = publicRecord(row);
+        if (row.kind === "service" && !can(user,"master_data") && !can(user,"dev_site")) {
+          delete record.data.config;
+          delete record.data.requestBody;
+        }
+        return record;
+      }),runs:runs.map(run=>({...run,request:run.request_json,response:run.response_json})),scenarios});
     }catch(error){return this.fail(res,error);}
   }
   @Post()
@@ -168,7 +181,7 @@ export class AutoSnapController {
         if(serviceAdmin&&!can(user,"master_data"))return this.fail(res,clientError("Anda tidak memiliki privilege Master Data.",403));
         else if(serviceGrant&&!can(user,"user_management"))return this.fail(res,clientError("Anda tidak memiliki privilege User Management.",403));
         else if(!serviceAdmin&&!serviceGrant&&!can(user,"api_workspace"))return this.fail(res,clientError("Anda tidak memiliki privilege API Workspace.",403));
-        if(action==="workspaceExecute")await this.enforceRateLimit(`workspace:${user.id}`,30,10*60_000);
+        if(action==="workspaceExecute"){res.setHeader("Cache-Control","no-store");await this.enforceRateLimit(`workspace:${user.id}`,30,10*60_000);}
         if(action==="workspaceAdminImport")await this.enforceRateLimit(`workspace-import:${user.id}`,10,60_000);
         return res.json(await new ApiWorkspace(this.db).run(action,input,user));
       }
@@ -288,12 +301,18 @@ export class AutoSnapController {
       }
       if(action==="userCreate"){
         if(!can(user,"user_management"))return this.fail(res,clientError("Anda tidak memiliki privilege User Management.",403));
-        const role=await roleById(this.db,normalizeRole(input.role)??"petugas");
-        if(role.id==="admin"&&user.role!=="admin")return this.fail(res,clientError("Hanya admin yang boleh membuat akun admin.",403));
-        if(user.role!=="admin")assertAssignablePrivileges(user,role.privileges);
-        const createdId=await createAccount(this.db,{...input,privileges:role.privileges},role.id,true);
-        await applyRoleAccess(this.db,createdId,role.id,user);
-        await writeAudit(this.db,user.id,"user_create","user",createdId,{username:input.username,role:role.id});
+        const roleId=normalizeRole(input.role)??"petugas";
+        const createdId=await this.db.transaction(async query=>{
+          const session=transactionSession(query);
+          await query("SELECT id FROM autosnap_roles WHERE id=$1 FOR SHARE",[roleId]);
+          const role=await roleById(session,roleId);
+          if(role.id==="admin"&&user.role!=="admin")throw clientError("Hanya admin yang boleh membuat akun admin.",403);
+          if(user.role!=="admin")assertAssignablePrivileges(user,role.privileges);
+          const id=await createAccount(session,{...input,privileges:role.privileges},role.id,true);
+          await applyRoleAccess(session,id,role.id,user);
+          return id;
+        });
+        await writeAudit(this.db,user.id,"user_create","user",createdId,{username:input.username,role:roleId});
         return res.json({ok:true});
       }
       if(action==="roleList"){
@@ -321,13 +340,19 @@ export class AutoSnapController {
       if(action==="delete")return await this.remove(res,input,user);
       if(action==="userUpdate"){
         const accountId=String(input.id??user.id);
-        const previous=await this.db.one<{role:string}>("SELECT role FROM autosnap_users WHERE id=$1",[accountId]);
+        if(Array.isArray(input.serviceIds) && (!can(user,"user_management") || (accountId===user.id && user.role!=="admin"))){
+          return this.fail(res,clientError("Anda tidak berwenang mengubah akses service akun ini.",403));
+        }
         const nextRole=input.role===undefined?null:normalizeRole(input.role);
         if(input.role!==undefined&&!nextRole)return this.fail(res,clientError("Peran akun tidak valid."));
-        if(nextRole&&previous&&normalizeRole(previous.role)!==nextRole)await roleById(this.db,nextRole);
-        await updateAccount(this.db,input,user);
-        if(nextRole&&previous&&normalizeRole(previous.role)!==nextRole)await applyRoleAccess(this.db,accountId,nextRole,user);
-        else if(Array.isArray(input.serviceIds))await replaceServiceGrants(this.db,accountId,input.serviceIds,user.id);
+        const previous=await this.db.transaction(async query=>{
+          const session=transactionSession(query);
+          if(nextRole)await query("SELECT id FROM autosnap_roles WHERE id=$1 FOR SHARE",[nextRole]);
+          const before=await updateAccount(session,input,user);
+          if(nextRole&&before&&normalizeRole(before.role)!==nextRole)await applyRoleAccess(session,accountId,nextRole,user);
+          else if(Array.isArray(input.serviceIds))await replaceServiceGrants(session,accountId,input.serviceIds,user.id);
+          return before;
+        });
         await writeAudit(this.db,user.id,"user_update","user",accountId,{roleFrom:previous?.role??null,roleTo:nextRole??previous?.role??null,active:input.active===undefined?null:input.active===true});
         return res.json({ok:true});
       }
@@ -386,7 +411,7 @@ export class AutoSnapController {
           await progress("preparing","completed","Konfigurasi Client Simulator tervalidasi. Form ASPI akan diisi, lalu PDF ditunggu dari Client Simulator Activity.");
           const result=await runClientSimulator(this.db,await this.allRecords(),user,input,{submit:(snapUser,form)=>this.portal.submitClientSimulator(snapUser,form,{onProgress:progress,signal:control.signal}),hitAspiSignature:(snapUser,request)=>this.portal.hitAspiSignatureUtility(snapUser,request,control.signal)},progress,control.signal);
           const pipeline=result.status==="CANCELLED"?"cancelled":"completed";
-          const finished=await this.updateProgress(progressId,user.id,"finished",pipeline,`Finished — Outcome: ${result.status}. ${String(result.notes??"")}`);
+          const finished=await this.updateProgress(progressId,user.id,"finished",pipeline,`Finished - Outcome: ${result.status}. ${String(result.notes??"")}`);
           const stored=await this.db.one<{steps:unknown}>("SELECT steps FROM autosnap_test_progress WHERE id=$1 AND user_id=$2",[progressId,user.id]);
           await this.db.query("UPDATE autosnap_runs SET request_json=request_json || $1::jsonb WHERE id=$2",[JSON.stringify({progressId,progressLog:Array.isArray(stored?.steps)?stored.steps:[]}),result.id]);
           return res.json({...result,progressId,formReady:true,aspiReady:finished!=="cancelled"});
@@ -740,16 +765,8 @@ export class AutoSnapController {
       const headerErrors=validateHeaderProfile(data);if(headerErrors.length)return this.fail(res,clientError(headerErrors.join(" ")));
     }else if(partnerId)return this.fail(res,clientError("Partner ID hanya digunakan pada Client."));
     if (kind === "sim_provider") {
-      try {
-        const typedKey = incoming.privateKey;
-        if (typeof typedKey === "string" && typedKey && typedKey !== "••••••••") incoming.privateKey = normalizeRsaPem(typedKey);
-        const typedHit = incoming.signatureAuthPrivateKey;
-        if (typeof typedHit === "string" && typedHit && typedHit !== "••••••••") {
-          let related = typeof incoming.privateKey === "string" && incoming.privateKey.includes("BEGIN") ? incoming.privateKey : "";
-          if (!related && old?.data.privateKey) { try { related = decrypt(String(old.data.privateKey)); } catch { related = ""; } }
-          incoming.signatureAuthPrivateKey = normalizeHitApiPrivateKey(typedHit, related);
-        }
-      } catch (error) { return this.fail(res, error); }
+      try { normalizeCredentialSecrets(incoming, old?.data); }
+      catch (error) { return this.fail(res, error); }
     }
     for(const field of secretFields){
       if(!(field in incoming))continue;
@@ -761,15 +778,13 @@ export class AutoSnapController {
     }
     if(kind==="client"&&!data.clientId)return this.fail(res,clientError("Client ID wajib diisi."));
     if(kind==="snap_user"){
-      const email=String(data.email??data.username??"").trim().toLowerCase();
-      if(email&&!/^\S+@\S+\.\S+$/.test(email))return this.fail(res,clientError("Email User SNAP harus valid jika diisi."));
-      if(email&&rows.some(row=>row.kind==="snap_user"&&row.id!==id&&String(row.data.email??row.data.username??"").toLowerCase()===email))return this.fail(res,clientError("Email User SNAP sudah digunakan.",409));
-      const displayUsername=String(data.displayUsername??"").trim().replace(/[ \t\f\v]+/g," ");
-      if(displayUsername.includes("@"))return this.fail(res,clientError("Username User SNAP tidak boleh berisi email."));
-      if(displayUsername.length>80)return this.fail(res,clientError("Username User SNAP maksimal 80 karakter."));
-      data.displayUsername=displayUsername;
+      const email=String(incoming.email ?? old?.data.email ?? old?.data.username ?? "").trim().toLowerCase();
+      if(!/^\S+@\S+\.\S+$/.test(email))return this.fail(res,clientError("Email User SNAP wajib diisi dengan alamat yang valid."));
+      if(!data.password || (!old?.data.password && !String(incoming.password ?? "").trim()))return this.fail(res,clientError("Password User SNAP wajib diisi."));
+      if(rows.some(row=>row.kind==="snap_user"&&row.id!==id&&String(row.data.email??row.data.username??"").toLowerCase()===email))return this.fail(res,clientError("Email User SNAP sudah digunakan.",409));
+      delete data.displayUsername;
+      delete data.username;
       data.email=email;
-      data.username=email;
     }
     if(kind==="service"&&data.config)validateConfig(data.config);
     if(kind==="service"&&data.code&&!/^\d{2}$/.test(String(data.code)))return this.fail(res,clientError("Service code harus dua digit."));
@@ -799,50 +814,8 @@ export class AutoSnapController {
       if(data.headers&&typeof data.headers!=="object")return this.fail(res,clientError("Header tambahan harus objek JSON."));
     }
     if(kind==="sim_provider"){
-      try{if(new URL(String(data.baseUrl??"")).protocol!=="https:")return this.fail(res,clientError("Base URL penyedia wajib HTTPS."));}catch{return this.fail(res,clientError("Base URL penyedia wajib HTTPS."));}
-      {
-        const clientId=String(data.clientId??"").trim();
-        const legacyKey=String(data.clientKey??"").trim();
-        if(clientId&&legacyKey&&clientId!==legacyKey)return this.fail(res,clientError("Client ID dan Client Key lama berbeda. Simpan ulang dengan satu nilai Client ID yang benar."));
-        const resolved=clientId||legacyKey;
-        if(!resolved)return this.fail(res,clientError("Client ID penyedia wajib diisi."));
-        data.clientId=resolved;
-        delete data.clientKey;
-      }
-      const partner=String(data.partnerId??"").trim();
-      if(!partner)return this.fail(res,clientError("X-PARTNER-ID penyedia wajib diisi."));
-      if(!/^[A-Za-z0-9._-]{1,36}$/.test(partner))return this.fail(res,clientError("X-PARTNER-ID maksimal 36 karakter tanpa spasi."));
-      if(rows.some(row=>row.kind==="sim_provider"&&row.id!==id&&String(row.data.partnerId??"").trim()===partner))return this.fail(res,clientError("X-PARTNER-ID sudah dipakai penyedia lain.",409));
-      data.partnerId=partner;
-      const channelId=String(data.channelId??"").trim();
-      const deviceId=String(data.deviceId??"").trim();
-      if(!channelId)return this.fail(res,clientError("CHANNEL-ID penyedia wajib diisi."));
-      if(channelId.length>5)return this.fail(res,clientError("CHANNEL-ID maksimal 5 karakter."));
-      if(!deviceId)return this.fail(res,clientError("X-DEVICE-ID penyedia wajib diisi."));
-      data.channelId=channelId;
-      data.deviceId=deviceId;
-      for(const field of ["origin","ipAddress","latitude","longitude"] as const)if(field in data)data[field]=String(data[field]??"").trim();
-      const headerErrors=validateHeaderProfile(data);if(headerErrors.length)return this.fail(res,clientError(headerErrors.join(" ")));
-      try{data.signatureAccessTokenMode=normalizeSignatureMode(data.signatureAccessTokenMode??"FUNCTION");data.signatureServiceMode=normalizeSignatureMode(data.signatureServiceMode??"FUNCTION");}catch(error){return this.fail(res,error);}
-      if(data.signatureAccessTokenMode==="HIT_API"&&!String(data.signatureAccessTokenUrl??"").trim())return this.fail(res,clientError("Endpoint Signature Authentication wajib untuk mode HIT_API."));
-      if(data.signatureServiceMode==="HIT_API"&&!String(data.signatureServiceUrl??"").trim())return this.fail(res,clientError("Endpoint Signature Service wajib untuk mode HIT_API."));
-      if(data.signatureAccessTokenMode==="FUNCTION"&&!data.privateKey)return this.fail(res,clientError("Private Key PEM wajib untuk Function Signature Authentication."));
-      if(data.signatureAccessTokenMode==="HIT_API"&&!data.signatureAuthPrivateKey)return this.fail(res,clientError("Private Key wajib untuk Hit API Signature Authentication."));
-      if(data.signatureServiceMode!=="NONE"&&!data.clientSecret)return this.fail(res,clientError("Client Secret wajib untuk Signature Service."));
-      if(data.rsaEncoding&&!["hex","base64"].includes(String(data.rsaEncoding)))return this.fail(res,clientError("Encoding RSA harus hex atau base64."));
-      if(data.hmacEncoding&&!["hex","base64"].includes(String(data.hmacEncoding)))return this.fail(res,clientError("Encoding HMAC harus hex atau base64."));
-      const baseUrl=String(data.baseUrl??"").trim();
-      try{
-        data.accessTokenUrl=normalizeEndpointPath(String(data.accessTokenUrl??"").trim()||"/api/v1.0/access-token/b2b",baseUrl);
-        data.signatureAccessTokenUrl=normalizeEndpointPath(String(data.signatureAccessTokenUrl??""),baseUrl);
-        data.signatureServiceUrl=normalizeEndpointPath(String(data.signatureServiceUrl??""),baseUrl);
-      }catch(error){return this.fail(res,error);}
-      const ts=data.timestampConfig&&typeof data.timestampConfig==="object"&&!Array.isArray(data.timestampConfig)?data.timestampConfig as Record<string,unknown>:{offsetMinutes:420,includeMillis:false};
-      const offset=Number(ts.offsetMinutes??420);
-      if(!Number.isFinite(offset)||Math.abs(offset)>14*60)return this.fail(res,clientError("Offset timezone timestamp tidak valid."));
-      data.timestampConfig={offsetMinutes:Math.trunc(offset),includeMillis:ts.includeMillis===true};
-      // Never mix Client Simulator provider config with Dev Site Endpoint ASPI fields.
-      delete data.portalUrl;delete data.config;delete data.allowPrivateKeyToSigner;
+      try { assertCredentialProfile(data, "penyedia", partner => rows.some(row => row.kind === "sim_provider" && row.id !== id && String(row.data.partnerId ?? "").trim() === partner)); }
+      catch (error) { return this.fail(res, error); }
     }
     if(kind==="sim_service"){
       if(/[\u0000-\u001F\u007F]/.test(name))return this.fail(res,clientError("Nama API Service tidak boleh berisi baris baru atau karakter kontrol."));
@@ -973,13 +946,27 @@ export class AutoSnapController {
       if(customMethod)method=customMethod;
       if(customPath)path=customPath;
     }
-    const dynamicParameters=object(input.parameters)?input.parameters:{};
+    const dynamicParameters:Record<string,unknown>=Object.create(null);
+    const qualified=input.parameterValues!==undefined;
     if(config){
       if(mode!=="portal"&&mode!=="mock")return this.fail(res,clientError("Service dinamis menggunakan portal ASPI atau simulator."));
-      const managed=managedHeaders;
-      for(const name of Object.keys(dynamicParameters))if(!config.parameters.some(p=>p.name===name)||managed.has(name.toLowerCase()))return this.fail(res,clientError("Parameter tidak dikenal atau mengganti header yang dikelola sistem."));
-      for(const p of config.parameters.filter(p=>p.in==="header"))if(dynamicParameters[p.name]!==undefined)checkHeaders({[p.name]:String(dynamicParameters[p.name])});
-      for(const parameter of config.parameters)if(parameter.required&&!managed.has(parameter.name.toLowerCase())&&(dynamicParameters[parameter.name]===undefined||dynamicParameters[parameter.name]===""))return this.fail(res,clientError(`Parameter ${parameter.name} wajib.`));
+      const values=qualified?input.parameterValues:input.parameters??{};
+      if(!object(values))return this.fail(res,clientError("Format parameter tidak valid."));
+      for(const [key,entry] of Object.entries(values)){
+        const matches=config.parameters.filter(p=>(qualified?parameterKey(p.in,p.name):p.name)===key);
+        if(matches.length!==1)return this.fail(res,clientError("Parameter tidak dikenal atau lokasi parameter ambigu."));
+        const p=matches[0];
+        if(p.in==="header"){
+          if(managedHeaders.has(p.name.toLowerCase()))return this.fail(res,clientError("Header dikelola sistem."));
+          checkHeaders({[p.name]:String(entry)});
+        }
+        dynamicParameters[key]=entry;
+      }
+      for(const p of config.parameters){
+        if(!p.required||(p.in==="header"&&managedHeaders.has(p.name.toLowerCase())))continue;
+        const value=dynamicParameters[qualified?parameterKey(p.in,p.name):p.name];
+        if(value===undefined||value==="")return this.fail(res,clientError("Parameter "+p.name+" ("+p.in+") wajib."));
+      }
     }
     const scenarios=await this.catalog(),scenarioId=input.scenarioId?String(input.scenarioId):null,scenario=scenarioId?scenarios.find(item=>item.id===scenarioId):null;
     if(scenarioId&&!scenario)return this.fail(res,clientError("Skenario tidak ditemukan."));
@@ -991,7 +978,7 @@ export class AutoSnapController {
     const prepared=prepareBody(input.body,method,config,value(client,"deviceId"),readSecret);
     const body=prepared.body;
     const bodyText=prepared.bodyText;
-    resolveRequestPath(path,config?.parameters??[],dynamicParameters);
+    resolveRequestPath(path,config?.parameters??[],dynamicParameters,qualified);
     // Registration data belongs to User SNAP. Reuse it when Balance Inquiry
     // does not provide an explicit account, so operators never retype secrets.
     if(!bodyText&&legacyBalance&&!negativeAccessToken&&snapUser&&!body.accountNo&&!body.bankCardToken&&!scenarioId?.endsWith(".3")&&!scenarioId?.endsWith(".4")){
@@ -1044,7 +1031,7 @@ export class AutoSnapController {
     }
     const progressOwner=await this.db.one<{user_id:string}>("SELECT user_id FROM autosnap_test_progress WHERE id=$1",[progressId]);
     if(progressOwner?.user_id!==operator.id)return this.fail(res,clientError("ID testing sudah digunakan.",409));
-    await this.updateProgress(progressId,operator.id,"preparing","completed",`${service.name} — ${method} ${path}; konfigurasi tervalidasi`);
+    await this.updateProgress(progressId,operator.id,"preparing","completed",`${service.name} - ${method} ${path}; konfigurasi tervalidasi`);
     const progress=async(stage:string,status:"running"|"completed"|"failed",detail="")=>{await this.updateProgress(progressId,operator.id,stage,status,detail);};
     const control=new RunControl(this.db,progressId,operator.id);await control.start();
     let activePortalSession:HitResult["evidenceSession"];
@@ -1053,7 +1040,7 @@ export class AutoSnapController {
     if(control.signal.aborted){result={status:null,outcome:"CANCELLED",body:{error:"Pengujian dibatalkan sebelum request dikirim."},request:{method,path,body}};}
     else
     if(mode==="mock"){
-      await progress("api_request","running",`${service.name} — simulasi lokal ${method} ${path}`);
+      await progress("api_request","running",`${service.name} - simulasi lokal ${method} ${path}`);
       const timestamp=isoJakarta(),httpStatus=expectation.expectedHttpStatus??200;
       const documented=config?.responses[String(httpStatus)],sample=object(documented)?documented.example:undefined;
       // Mock-only examples are actual simulated responses, NEVER fallback expected values.
@@ -1061,19 +1048,19 @@ export class AutoSnapController {
       const mockSnap=expected??(negativeAccessToken?`${String(expectation.expectedHttpStatus??401)}${serviceCode||"00"}01`.slice(0,7):null);
       const response=object(sample)?structuredClone(sample):negativeAccessToken?{...(mockSnap?{responseCode:mockSnap}:{}),responseMessage:"Access Token Invalid",additionalInfo:{mock:true}}:isBalance?mockBalance(body,expected??mockSnap??"2001100"):{...(expected?{responseCode:expected}:{}),responseMessage:"Mock response",additionalInfo:{mock:true}};
       result={status:httpStatus,body:response,request:{method,path,timestamp,externalId,body:method==="GET"?null:body,headers:{"Content-Type":"application/json","Authorization":"[MOCK TOKEN]","X-TIMESTAMP":timestamp,"X-SIGNATURE":"[MOCK SIGNATURE]","X-PARTNER-ID":(client.data.partnerIdSource||"client_id")==="client_id"?value(client,"clientId"):client.partner_id,"X-EXTERNAL-ID":externalId,"CHANNEL-ID":value(client,"channelId"),...(useCase==="B2B2C"?{"Authorization-Customer":"[MOCK CUSTOMER TOKEN]"}:{}),...(value(client,"deviceId")?{"X-DEVICE-ID":value(client,"deviceId")}:{}),...requestHeaders}}};
-      await progress("api_request","completed",`${service.name} — simulasi selesai`);
+      await progress("api_request","completed",`${service.name} - simulasi selesai`);
     }else if(mode==="portal"){
       try{
-        result=await this.portal.hit({portalUrl:value(endpoint,"portalUrl"),path,method,body,bodyText,client,user:snapUser!,externalId,extraHeaders:requestHeaders,authFlow:config?.authFlow,workflow:workflow.profile,omitBody:["GET","HEAD"].includes(method)||config?.requestBodyMode==="none"||config?.requestBodyMode==="optional"&&!String(input.body??"").trim(),serviceName:service.name,parameters:dynamicParameters,parameterDefinitions:config?.parameters,negativeAccessToken,signal:control.signal,onProgress:progress,registration:automaticRegistration?{...automaticRegistration,externalId:Date.now().toString()+String(Math.floor(Math.random()*1000000)).padStart(6,"0")}:null});
+        result=await this.portal.hit({portalUrl:value(endpoint,"portalUrl"),path,method,body,bodyText,client,user:snapUser!,externalId,extraHeaders:requestHeaders,authFlow:config?.authFlow,workflow:workflow.profile,omitBody:["GET","HEAD"].includes(method)||config?.requestBodyMode==="none"||config?.requestBodyMode==="optional"&&!String(input.body??"").trim(),serviceName:service.name,parameters:dynamicParameters,qualifiedParameters:qualified,parameterDefinitions:config?.parameters,negativeAccessToken,signal:control.signal,onProgress:progress,registration:automaticRegistration?{...automaticRegistration,externalId:Date.now().toString()+String(Math.floor(Math.random()*1000000)).padStart(6,"0")}:null});
         activePortalSession=result.evidenceSession;
       }
       catch{result={status:null,outcome:"AUTOMATION_ERROR",body:{error:"Automasi Portal ASPI gagal. Periksa konfigurasi dan koneksi portal."},request:{method,path,portalUrl:value(endpoint,"portalUrl"),externalId,body}};}
     }else{
-      await progress("api_request","running",`${service.name} — ${method} ${path}`);
+      await progress("api_request","running",`${service.name} - ${method} ${path}`);
       // Live Balance Inquiry always goes through Security token_b2b; provided_token must not bypass it.
       try{result=await this.engine.hit({baseUrl:value(environment,"baseUrl"),path,method,body,client,user:snapUser??null,scenarioId,externalId,extraHeaders:requestHeaders,negativeAccessToken,signal:control.signal,authFlow:isBalance?"token_b2b":value(environment,"authFlow")||"token_b2b",useCase,tokenPath:value(environment,"tokenPath")||"/api/v1.0/access-token/b2b",rsaEncoding:value(environment,"rsaEncoding")||"base64",hmacEncoding:value(environment,"hmacEncoding")||"hex"});}
       catch{result={status:null,outcome:"TRANSPORT_ERROR",body:{error:"Request API gagal. Periksa konfigurasi dan koneksi target."},request:{method,path,externalId,body}};}
-      await progress("api_request",result.status===null?"failed":"completed",result.status===null?"Target tidak memberikan response":`${service.name} — response diterima`);
+      await progress("api_request",result.status===null?"failed":"completed",result.status===null?"Target tidak memberikan response":`${service.name} - response diterima`);
     }
     await control.check();
     if(control.signal.aborted){result={...result,outcome:"CANCELLED",body:{...(object(result.body)?result.body:{}),error:"Pengujian dibatalkan pengguna. Request yang sudah terkirim tidak dapat ditarik kembali."}};}
@@ -1098,7 +1085,7 @@ export class AutoSnapController {
     let status:RunStatus=evaluated.status;
     const evaluation=evaluated.evaluation,executionOutcome=result.outcome??null;
     result.outcome=evaluation.outcome as HitResult["outcome"];
-    await this.updateProgress(progressId,operator.id,"evaluation",status==="FAILED"||status==="AUTOMATION_ERROR"?"failed":"completed",`${evaluation.outcome} — ${evaluation.detail}${evaluation.suggestion?` Saran: ${evaluation.suggestion}`:""}`);
+    await this.updateProgress(progressId,operator.id,"evaluation",status==="FAILED"||status==="AUTOMATION_ERROR"?"failed":"completed",`${evaluation.outcome} - ${evaluation.detail}${evaluation.suggestion?` Saran: ${evaluation.suggestion}`:""}`);
     const expectedNegativeRejection=negativeAccessToken&&evaluation.httpValidation.matches&&status!=="FAILED";
     let notes = status==="CANCELLED" ? "Pengujian dibatalkan pengguna; tahap berikutnya dihentikan. Request yang sudah terkirim tidak dapat ditarik kembali."
       : expectedNegativeRejection ? "API menolak access token tidak valid sesuai ekspektasi skenario HTTP."

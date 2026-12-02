@@ -27,7 +27,7 @@ export function clientSimulatorHistoryLabel(request: { scenarioName?: unknown; t
   const testType = String(request.testType ?? "");
   if (testType === "negative" || testType === "invalid_access_token") return "Negatif";
   if (testType) return "Positif";
-  return "—";
+  return "-";
 }
 
 export function thrownMessage(error: unknown) {

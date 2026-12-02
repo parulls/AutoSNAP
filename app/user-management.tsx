@@ -12,11 +12,14 @@ import DataTable from "./data-table";
 import PaginationBar, { PageSizeSelect } from "./pagination-bar";
 import RoleManager from "./role-manager";
 import ModalBackButton from "./modal-back";
+import ConfirmDialog from "./confirm-dialog";
 
 export default function UserManagement({ state, api, reload, setError, setNotice }: { state: State; api: Api; reload: () => Promise<void>; setError: (s: string) => void; setNotice: (s: string) => void }) {
   const [target, setTarget] = useState<Operator | "new" | null>(null);
   const [detail, setDetail] = useState<Operator | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Operator | null>(null);
+  const [pendingStatus, setPendingStatus] = useState<Operator | null>(null);
+  const [pendingRevoke, setPendingRevoke] = useState(false);
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState("");
   const [form, setForm] = useState({ name: "", username: "", email: "", password: "", currentPassword: "", role: "petugas" });
@@ -32,6 +35,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
   const [refreshing, setRefreshing] = useState(false);
   const [listToken, setListToken] = useState(0);
   const [panel, setPanel] = useState<"users" | "roles">("users");
+  const [roleError,setRoleError]=useState("");
   const [roles, setRoles] = useState<{ id: string; name: string }[]>([]);
   const [passwordOnly, setPasswordOnly] = useState(false);
   const [insight, setInsight] = useState<Record<string, unknown> | null>(null);
@@ -79,12 +83,15 @@ export default function UserManagement({ state, api, reload, setError, setNotice
 
   useEffect(() => {
     if (!canManageUsers) return;
+    let active=true;
     const timer = window.setTimeout(() => {
-      void api("roleList").then((result) => {
-        setRoles(Array.isArray(result.roles) ? (result.roles as { id: string; name: string }[]) : []);
-      }).catch(() => setRoles([]));
-    }, 0);
-    return () => window.clearTimeout(timer);
+      void api("roleList").then(result=>{
+        if(!active)return;
+        setRoles(Array.isArray(result.roles) ? result.roles as {id:string;name:string}[] : []);
+        setRoleError("");
+      }).catch(error=>{if(active)setRoleError("Daftar peran gagal dimuat. "+(error as Error).message);});
+    },0);
+    return ()=>{active=false;window.clearTimeout(timer);};
   }, [api, canManageUsers, listToken]);
 
   async function refreshPage() {
@@ -170,6 +177,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
       </div>
       {panel === "roles" ? <RoleManager api={api} isAdmin={isAdmin} setNotice={setNotice} /> : <>
 
+      {roleError && <p role="alert">{roleError} <button type="button" className="text-button" onClick={()=>setListToken(token=>token+1)}>Muat ulang peran</button></p>}
       <DataTable
         columns={["USER", "EMAIL", "ROLE", "STATUS", "AKSI"]}
         busy={listBusy}
@@ -186,7 +194,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
               <span>Peran</span>
               <select aria-label="Filter peran" value={roleFilter} onChange={(e) => { setPage(1); setRoleFilter(e.target.value); }}>
                 <option value="">Semua peran</option>
-                {(roles.length ? roles : [{ id: "admin", name: "Admin" }, { id: "petugas", name: "Petugas" }]).map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+                {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
               </select>
             </label>
             <label className="form-field">
@@ -212,7 +220,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
               <strong>{user.username}</strong>
               {user.id === state.user?.id && <span className="cell-caption">Akun Anda</span>}
             </td>
-            <td>{user.email || "—"}</td>
+            <td>{user.email || "-"}</td>
             <td>{roleLabel(user)}</td>
             <td><span className={`status-badge ${user.active ? "passed" : "skipped"}`}>{user.active ? "Aktif" : "Menunggu aktivasi / nonaktif"}</span></td>
             <td>
@@ -221,7 +229,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
                 {(canUpdate || user.id === state.user?.id) && <IconButton action="edit" disabled={busy} onClick={() => open(user)} />}
                 {(canUpdate || user.id === state.user?.id) && <IconButton action="password" disabled={busy} onClick={() => open(user, true)} />}
                 {canUpdate && isAdmin && user.id !== state.user?.id && (
-                  <IconButton action={user.active ? "disable" : "enable"} tone={user.active ? "danger" : "success"} disabled={busy} onClick={() => void change(user, "active")} />
+                  <IconButton action={user.active ? "disable" : "enable"} tone={user.active ? "danger" : "success"} disabled={busy} onClick={() => setPendingStatus(user)} />
                 )}
                 {canDelete && user.id !== state.user?.id && (
                   <IconButton action="delete" tone="danger" disabled={busy} onClick={() => setPendingDelete(user)} />
@@ -244,8 +252,8 @@ export default function UserManagement({ state, api, reload, setError, setNotice
               <section className="detail-summary" aria-label="Informasi akun">
                 <dl>
                   <dt>Username</dt><dd>{detail.username}</dd>
-                  <dt>Email</dt><dd>{detail.email || "—"}</dd>
-                  <dt>Nama</dt><dd>{detail.name || "—"}</dd>
+                  <dt>Email</dt><dd>{detail.email || "-"}</dd>
+                  <dt>Nama</dt><dd>{detail.name || "-"}</dd>
                   <dt>Peran</dt><dd>{roleLabel(detail)}</dd>
                   <dt>Status</dt><dd><span className={`status-badge ${detail.active ? "passed" : "skipped"}`}>{detail.active ? "Aktif" : "Menunggu aktivasi / nonaktif"}</span></dd>
                   <dt>Privilege</dt><dd><div className="privilege-list">{normalizePrivileges(detail.privileges, detail.role).map((key) => <span key={key}>{privilegeOptions.find((item) => item.key === key)?.label ?? key}</span>)}</div></dd>
@@ -253,7 +261,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
               </section>
               {insightError && <p className="field-error" role="alert">{insightError}</p>}
               {!insight && !insightError && <p className="helper">Memuat aktivitas akun…</p>}
-              {insight && <AccountInsight insight={insight} onRevoke={detail.id === state.user?.id ? undefined : () => void revokeSessions(detail)} busy={busy} />}
+              {insight && <AccountInsight insight={insight} onRevoke={detail.id === state.user?.id ? undefined : () => setPendingRevoke(true)} busy={busy} />}
             </div>
             <div className="modal-footer">
               {(canUpdate || detail.id === state.user?.id) && <IconButton action="edit" onClick={() => open(detail)} />}
@@ -264,6 +272,28 @@ export default function UserManagement({ state, api, reload, setError, setNotice
         </div>
       )}
 
+      {pendingStatus && (
+        <ConfirmDialog
+          title={pendingStatus.active ? "Nonaktifkan akun" : "Aktifkan akun"}
+          subject={pendingStatus.username}
+          message={pendingStatus.active ? `Nonaktifkan ${pendingStatus.username}? Akun ini tidak bisa masuk sampai diaktifkan kembali.` : `Aktifkan ${pendingStatus.username}? Akun ini bisa masuk lagi dengan peran yang sama.`}
+          confirmLabel={pendingStatus.active ? "Nonaktifkan" : "Aktifkan"}
+          busy={busy}
+          onCancel={() => { if (!busy) setPendingStatus(null); }}
+          onConfirm={() => void change(pendingStatus, "active").then(() => setPendingStatus(null))}
+        />
+      )}
+      {pendingRevoke && detail && (
+        <ConfirmDialog
+          title="Akhiri sesi"
+          subject={detail.username}
+          message={`Akhiri semua sesi ${detail.username}? Pengguna tersebut harus masuk lagi. Pengujian yang masih berjalan untuk akun itu ikut dihentikan.`}
+          confirmLabel="Akhiri sesi"
+          busy={busy}
+          onCancel={() => { if (!busy) setPendingRevoke(false); }}
+          onConfirm={() => void revokeSessions(detail).then(() => setPendingRevoke(false))}
+        />
+      )}
       {pendingDelete && (
         <div className={`modal-backdrop ${target || detail ? "confirm" : "nested"}`} onClick={(event) => { if (event.target === event.currentTarget && !busy) setPendingDelete(null); }}>
           <div className="card edit-modal modal-md" role="dialog" aria-modal="true" aria-labelledby="delete-user-title" onClick={(event) => event.stopPropagation()}>
@@ -299,7 +329,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
                   <label className="form-field"><span>Nama</span><input maxLength={120} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
                   <label className="form-field"><span>Username *</span><input required minLength={3} maxLength={40} autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></label>
                   <label className="form-field wide"><span>Email *</span><input type="email" required maxLength={254} autoComplete="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
-                  {(target === "new" || isAdmin) && <label className="form-field"><span>Peran *</span><select required aria-label="Peran" value={form.role} disabled={target !== "new" && target.id === state.user?.id} onChange={(e) => setForm({ ...form, role: e.target.value })}>{(assignableRoles.length ? assignableRoles : [{ id: "petugas", name: "Petugas" }]).map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}</select></label>}
+                  {(target === "new" || isAdmin) && <label className="form-field"><span>Peran *</span><select required aria-label="Peran" value={form.role} disabled={!assignableRoles.length || (target !== "new" && target.id === state.user?.id)} onChange={(e) => setForm({ ...form, role: e.target.value })}>{assignableRoles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}</select></label>}
                   {target === "new" && <label className="form-field wide"><span>Password *</span><PasswordInput required minLength={12} maxLength={256} autoComplete="new-password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} /></label>}
                 </>}
               </div>
@@ -307,7 +337,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
             </div>
             <div className="modal-footer">
               <button type="button" className="secondary-button" disabled={busy} onClick={() => { setTarget(null); setModalError(""); }}>Batal</button>
-              <Button type="submit" busy={busy}>Simpan</Button>
+              <Button type="submit" busy={busy} disabled={target==="new"&&!assignableRoles.length}>Simpan</Button>
             </div>
           </form>
         </div>
@@ -349,7 +379,7 @@ function AccountInsight({ insight, onRevoke, busy }: { insight: Record<string, u
     </section>
     <section>
       <div className="section-header"><div><h3>Sesi yang masih masuk</h3><p>{sessions.length ? `${sessions.length} sesi aktif` : "Tidak ada sesi aktif."}</p></div>{onRevoke && sessions.length > 0 && <button type="button" className="danger-button" disabled={busy} onClick={onRevoke}>{busy ? "Mengakhiri…" : "Akhiri sesi"}</button>}</div>
-      {sessions.length > 0 && <ul className="insight-services">{sessions.map(item => <li key={item.expiresAt}>Berlaku sampai {item.expiresAt ? new Date(item.expiresAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—"}</li>)}</ul>}
+      {sessions.length > 0 && <ul className="insight-services">{sessions.map(item => <li key={item.expiresAt}>Berlaku sampai {item.expiresAt ? new Date(item.expiresAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "-"}</li>)}</ul>}
     </section>
     <section>
       <h3>Jejak perubahan akun</h3>

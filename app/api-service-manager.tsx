@@ -2,17 +2,19 @@
 
 import { navigateTabs } from "./tabs";
 import Button from "./button";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import AppModal from "./app-modal";
 import IconButton from "./icon-button";
 import ApiServiceImportModal from "./api-service-import-modal";
 import ApiServiceDocumentation, { type RequestHeaderField } from "./api-service-documentation";
 import ScenarioForm, { ScenarioTable, emptyScenarioDraft, scenarioDraftFrom, type Scenario, type ScenarioDraft } from "./service-scenarios";
-import OptionalFields from "./optional-fields";
+import PaginationBar from "./pagination-bar";
 import DataTable from "./data-table";
+import ConfirmDialog from "./confirm-dialog";
 import type { Api } from "./model";
 
 type HeaderDraft = { id: string; name: string; description: string; value: string; required: boolean; editable: boolean; sensitive: boolean; configured?: boolean };
+type SignatureDraft = { fn: string; mode: string; encoding: string; header: string; signerPath: string };
 type ParamDraft = { name: string; in: "query" | "path"; dataType: string; required: boolean; defaultValue: string; description: string; editable: boolean };
 type AuthHeader = { name: string; value: string; configured?: boolean };
 type ScriptDraft = { fn: string; header: string; payload: string; secret: string; variable?: string; basePath?: string; secretConfigured?: boolean };
@@ -20,31 +22,36 @@ type ResponseCodeDraft = { httpStatus: string; code: string; message: string; de
 type ServiceConfig = {
   headers: HeaderDraft[];
   parameters: ParamDraft[];
-  body: { mode: string; template: string; editable: boolean; requiredFields: string; readOnlyFields: string };
+  body: { mode: string; template: string; editable: boolean };
   auth: { type: string; username: string; password: string; token: string; header: string; in: "header" | "query"; passwordConfigured?: boolean; tokenConfigured?: boolean; headers: AuthHeader[] };
   scripts: ScriptDraft[];
   preRequest: string;
   testScript: string;
   response: { scenarios: Scenario[]; expectedHttpStatus: string; expectedResponseCode: string; schema: string; requiredFields: string; responseCodes: ResponseCodeDraft[] };
+  signature: SignatureDraft;
 };
 type ServiceRow = {
-  id: string; code: string; name: string; description: string; category: string; method: string; endpoint: string; active: boolean;
+  id: string; code: string; name: string; method: string; endpoint: string; active: boolean;
+  updatedAt?: string;
   config?: Omit<ServiceConfig, "body" | "response"> & {
+    authType?: string;
     requestHeaders?: RequestHeaderField[];
-    body: Omit<ServiceConfig["body"], "requiredFields" | "readOnlyFields"> & { requiredFields: string[] | string; readOnlyFields: string[] | string };
+    body: ServiceConfig["body"];
     response: { scenarios?: Scenario[]; expectedHttpStatus: number | null; expectedResponseCode: string | null; schema: string; requiredFields: string[] | string; responseCodes?: Array<Omit<ResponseCodeDraft, "httpStatus"> & { httpStatus: number | null }> };
+    credential?: Record<string, unknown>;
   };
 };
 
 const emptyConfig = (): ServiceConfig => ({
   headers: [],
   parameters: [],
-  body: { mode: "none", template: "", editable: true, requiredFields: "", readOnlyFields: "" },
+  body: { mode: "none", template: "", editable: true },
   auth: { type: "none", username: "", password: "", token: "", header: "X-API-KEY", in: "header", headers: [] },
   scripts: [],
   preRequest: "",
   testScript: "",
   response: { scenarios: [], expectedHttpStatus: "", expectedResponseCode: "", schema: "", requiredFields: "", responseCodes: [] },
+  signature: { fn: "none", mode: "function", encoding: "base64", header: "X-SIGNATURE", signerPath: "" },
 });
 
 const listText = (value: string[] | string | undefined) => Array.isArray(value) ? value.join(", ") : String(value ?? "");
@@ -63,26 +70,29 @@ function fromRow(row: ServiceRow): ServiceConfig {
   return {
     headers: (config.headers ?? []).map(item => ({ id: headerId(item), name: item.name ?? "", description: item.description ?? "", value: item.value ?? "", required: !!item.required, editable: item.editable !== false, sensitive: !!item.sensitive, configured: item.configured })),
     parameters: (config.parameters ?? []).map(item => ({ ...item, in: item.in === "path" ? "path" : "query" })),
-    body: { mode: config.body?.mode ?? "none", template: config.body?.template ?? "", editable: config.body?.editable !== false, requiredFields: listText(config.body?.requiredFields), readOnlyFields: listText(config.body?.readOnlyFields) },
+    body: { mode: config.body?.mode ?? "none", template: config.body?.template ?? "", editable: config.body?.editable !== false },
     auth: { type: config.auth?.type ?? "none", username: config.auth?.username ?? "", password: "", token: "", header: config.auth?.header || "X-API-KEY", in: config.auth?.in === "query" ? "query" : "header", passwordConfigured: config.auth?.passwordConfigured, tokenConfigured: config.auth?.tokenConfigured, headers: config.auth?.headers ?? [] },
     scripts: config.scripts ?? [],
     preRequest: config.preRequest ?? "",
     testScript: config.testScript ?? "",
     response: {
-      scenarios: (config.response?.scenarios ?? []).map(row => row.values ? row : { ...row, values: Object.fromEntries((config.headers ?? []).filter(item => item.value?.trim() && !item.sensitive).map(item => [headerId(item), item.value])) }),
+      scenarios: config.response?.scenarios ?? [],
       expectedHttpStatus: config.response?.expectedHttpStatus == null ? "" : String(config.response.expectedHttpStatus),
       expectedResponseCode: config.response?.expectedResponseCode ?? "",
       schema: config.response?.schema ?? "",
       requiredFields: listText(config.response?.requiredFields),
       responseCodes: (config.response?.responseCodes ?? []).map(item => ({ ...item, httpStatus: item.httpStatus == null ? "" : String(item.httpStatus) })),
     },
+    signature: config.signature ?? emptyConfig().signature,
   };
 }
 
 export default function ApiServiceManager({ api, setError, setNotice }: { api: Api; setError: (value: string) => void; setNotice: (value: string) => void }) {
   const [services, setServices] = useState<ServiceRow[]>([]);
   const [search, setSearch] = useState("");
-  const [category, setCategory] = useState("");
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const requestNumber = useRef(0);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -94,32 +104,42 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
   const [editingHeader, setEditingHeader] = useState<string | null>(null);
   const [scenarioError, setScenarioError] = useState("");
   const [scenarioEditor, setScenarioEditor] = useState<{ id: string | null; draft: ScenarioDraft } | null>(null);
-  const [info, setInfo] = useState({ code: "", name: "", description: "", category: "", method: "POST", endpoint: "", active: true });
+  const [pendingService, setPendingService] = useState<ServiceRow | null>(null);
+  const [pendingHeader, setPendingHeader] = useState<HeaderDraft | null>(null);
+  const [pendingScenario, setPendingScenario] = useState<Scenario | null>(null);
+  const [info, setInfo] = useState({ code: "", name: "", method: "POST", endpoint: "", active: true });
   const [config, setConfig] = useState<ServiceConfig>(emptyConfig());
+  const editorRef = useRef<ServiceRow | "new" | null>(null);
 
+  const invalidateLoad = useCallback(() => { requestNumber.current++; }, []);
   const load = useCallback(async () => {
+    const request = ++requestNumber.current;
     setLoading(true);
     try {
-      const data = await api("workspaceAdminList", {});
+      const data = await api("workspaceAdminList", { page, pageSize: 20, status, search });
+      if (request !== requestNumber.current) return;
+      setTotal(Number(data.total ?? (data.services as ServiceRow[])?.length ?? 0));
+      if (data.page) setPage(Number(data.page));
       setServices((data.services as ServiceRow[]) ?? []);
     } finally {
-      setLoading(false);
+      if (request === requestNumber.current) setLoading(false);
     }
-  }, [api]);
+  }, [api,page,search,status]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void load().catch(error => setError((error as Error).message)); }, 200);
-    return () => window.clearTimeout(timer);
-  }, [load, setError]);
+    return () => { window.clearTimeout(timer); invalidateLoad(); };
+  }, [load, setError, invalidateLoad]);
 
   function open(row: ServiceRow | "new") {
+    editorRef.current = row;
     setEditorError("");
     setEditor(row);
     setTab("Request Header");
     setEditingHeader(null);
     setScenarioEditor(null);
     setScenarioError("");
-    setInfo(row === "new" ? { code: "", name: "", description: "", category: "", method: "POST", endpoint: "", active: true } : { code: row.code, name: row.name, description: row.description, category: row.category, method: row.method, endpoint: row.endpoint, active: row.active });
+    setInfo(row === "new" ? { code: "", name: "", method: "POST", endpoint: "", active: true } : { code: row.code, name: row.name, method: row.method, endpoint: row.endpoint, active: row.active });
     setConfig(row === "new" ? emptyConfig() : fromRow(row));
   }
 
@@ -141,23 +161,25 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
     }
     setBusy(true);
     try {
-      const fields = (value: string) => value.split(",").map(item => item.trim()).filter(Boolean);
       await api("workspaceAdminSave", {
         id: editor && editor !== "new" ? editor.id : undefined,
+        expectedVersion: editor && editor !== "new" ? editor.updatedAt : undefined,
         ...info,
         config: {
-          headers: config.headers.filter(row => row.name.trim()).map(row => ({ id: row.id, name: row.name.trim(), description: row.description.trim() })),
-          body: { ...config.body, requiredFields: fields(config.body.requiredFields), readOnlyFields: fields(config.body.readOnlyFields) },
+          headers: config.headers.filter(row => row.name.trim()).map(row => ({ id: row.id, name: row.name.trim(), description: row.description.trim(), source: "" })),
+          body: config.body,
           response: {
             scenarios: config.response.scenarios.map(row => ({
               id: row.id,
               name: row.name.trim(),
               httpStatus: Number(row.httpStatus),
-              values: Object.fromEntries(Object.entries(row.values ?? {}).filter(([, value]) => value.trim())),
+              configuredValueIds: row.configuredValueIds,
+              values: row.values,
             })),
           },
         },
       });
+      editorRef.current = null;
       setEditor(null);
       await load();
       setNotice("Service disimpan.");
@@ -165,19 +187,18 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
     finally { setBusy(false); }
   }
 
-  async function act(action: "workspaceAdminDuplicate" | "workspaceAdminDelete", row: ServiceRow) {
-    if (action === "workspaceAdminDelete" && !window.confirm(`Hapus ${row.name}? History testing tetap tersimpan.`)) return;
+  async function removeService(row: ServiceRow) {
     setBusy(true);
     try {
-      await api(action, { id: row.id });
+      await api("workspaceAdminDelete", { id: row.id });
       await load();
-      setNotice(action === "workspaceAdminDelete" ? "Service dihapus." : "Service diduplikasi.");
+      setNotice("Service dihapus.");
     } catch (error) { setError((error as Error).message); }
     finally { setBusy(false); }
   }
 
   function namedHeaders() {
-    return config.headers.filter(row => row.name.trim()).map(row => ({ id: row.id, name: row.name.trim(), description: row.description.trim() }));
+    return config.headers.filter(row => row.name.trim()).map(row => ({ id: row.id, name: row.name.trim(), description: row.description.trim(), sensitive: row.sensitive }));
   }
   function addHeader() {
     const id = crypto.randomUUID();
@@ -188,8 +209,7 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
     setConfig({ ...config, headers: config.headers.map(row => row.id === id ? { ...row, ...patch } : row) });
   }
   function removeHeader(row: HeaderDraft) {
-    const used = config.response.scenarios.some(scenario => (scenario.values?.[row.id] ?? "").trim());
-    if (used && !window.confirm(`Hapus ${row.name || "parameter"}? Nilai bawaan pada skenario ikut terhapus.`)) return;
+    setPendingHeader(null);
     setConfig({
       ...config,
       headers: config.headers.filter(item => item.id !== row.id),
@@ -211,7 +231,7 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
     if (!name) { setScenarioError("Nama skenario wajib diisi."); return; }
     if (!/^\d{3}$/.test(statusText) || status < 100 || status > 599) { setScenarioError("Expected HTTP harus 100–599."); return; }
     const values = Object.fromEntries(Object.entries(scenarioEditor.draft.values).filter(([, value]) => value.trim()));
-    const next = { id: scenarioEditor.id ?? crypto.randomUUID(), name, httpStatus: status, values };
+    const next = { id: scenarioEditor.id ?? crypto.randomUUID(), name, httpStatus: status, values, configuredValueIds: scenarioEditor.draft.configuredValueIds };
     setConfig({
       ...config,
       response: {
@@ -226,40 +246,37 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
     setScenarioEditor(null);
   }
 
-  const categories = [...new Set(services.map(item => item.category).filter(Boolean))];
-  const visible = services.filter(row => (!category || row.category === category) && (status === "" || (status === "active") === row.active) && (!search || `${row.name} ${row.code} ${row.endpoint}`.toLowerCase().includes(search.toLowerCase())));
+
   const detailConfig = detail ? fromRow(detail) : null;
   return <div className="service-admin">
     <DataTable
       columns={["SERVICE", "DETAIL", "STATUS", "AKSI"]}
       busy={loading}
-      empty={search || category || status ? "Tidak ada service yang cocok." : "Belum ada service."}
-      hasRows={visible.length > 0}
+      empty={search || status ? "Tidak ada service yang cocok." : "Belum ada service."}
+      hasRows={services.length > 0}
+      footer={<PaginationBar page={page} pageSize={20} total={total} busy={loading} onPageChange={setPage} />}
       search={<div className="toolbar-row">
-        <label className="form-field grow"><span>Cari</span><input aria-label="Cari service" value={search} onChange={event => setSearch(event.target.value)} placeholder="Nama atau detail" /></label>
-        <label className="form-field"><span>Kategori</span><select aria-label="Filter kategori" value={category} onChange={event => setCategory(event.target.value)}><option value="">Semua</option>{categories.map(item => <option key={item}>{item}</option>)}</select></label>
-        <label className="form-field"><span>Status</span><select aria-label="Filter status service" value={status} onChange={event => setStatus(event.target.value)}><option value="">Semua</option><option value="active">Aktif</option><option value="inactive">Nonaktif</option></select></label>
+        <label className="form-field grow"><span>Cari</span><input aria-label="Cari service" value={search} onChange={event => { setPage(1); setSearch(event.target.value); }} placeholder="Nama atau detail" /></label>
+        <label className="form-field"><span>Status</span><select aria-label="Filter status service" value={status} onChange={event => { setPage(1); setStatus(event.target.value); }}><option value="">Semua</option><option value="active">Aktif</option><option value="inactive">Nonaktif</option></select></label>
         <button type="button" className="secondary-button" disabled={loading || busy} onClick={() => setImportOpen(true)}>Impor Postman</button>
         <IconButton action="refresh" disabled={loading || busy} label="Refresh Service API Workspace" onClick={() => void load().catch(error => setError((error as Error).message))} />
         <IconButton action="add" tone="primary" disabled={loading || busy} label="Tambah service" onClick={() => open("new")} />
       </div>}
     >
-      {visible.map(row => <tr key={row.id}><td><strong>{row.name}</strong><span className="cell-caption">{row.code}{row.category ? ` · ${row.category}` : ""}</span></td><td><span className={`method-label method-${row.method.toLowerCase()}`}>{row.method}</span> <span className="cell-caption service-endpoint-cell">{row.endpoint}</span></td><td><span className={`status-badge ${row.active ? "passed" : ""}`}>{row.active ? "Aktif" : "Nonaktif"}</span></td><td><div className="inline-actions"><IconButton action="detail" label={`Detail ${row.name}`} onClick={() => setDetail(row)} /><IconButton action="edit" label={`Edit ${row.name}`} onClick={() => open(row)} /><button type="button" className="secondary-button" onClick={() => void act("workspaceAdminDuplicate", row)}>Duplikat</button><IconButton action="delete" tone="danger" label={`Hapus ${row.name}`} onClick={() => void act("workspaceAdminDelete", row)} /></div></td></tr>)}
+      {services.map(row => <tr key={row.id}><td><strong>{row.name}</strong><span className="cell-caption">{row.code}</span></td><td><span className={`method-label method-${row.method.toLowerCase()}`}>{row.method}</span> <span className="cell-caption service-endpoint-cell">{row.endpoint}</span></td><td><span className={`status-badge ${row.active ? "passed" : ""}`}>{row.active ? "Aktif" : "Nonaktif"}</span></td><td><div className="inline-actions"><IconButton action="detail" label={`Detail ${row.name}`} onClick={() => setDetail(row)} /><IconButton action="edit" label={`Edit ${row.name}`} onClick={() => open(row)} /><IconButton action="delete" tone="danger" label={`Hapus ${row.name}`} onClick={() => setPendingService(row)} /></div></td></tr>)}
     </DataTable>
 
-    <AppModal open={!!detail} title={detail?.name ?? "Detail service"} description={detail ? [detail.code, detail.category].filter(Boolean).join(" · ") : undefined} onClose={() => setDetail(null)} size="xl" className="service-detail-modal" footer={<button type="button" className="primary-button" onClick={() => setDetail(null)}>Selesai</button>}>
-      {detail && detailConfig && <ApiServiceDocumentation service={{ ...detail, headers: detail.config?.requestHeaders ?? detailConfig.headers, parameters: detailConfig.parameters, body: detailConfig.body, authType: detail.config?.requestHeaders?.some(h => h.source === "bearer") ? "bearer" : detailConfig.auth.type, authHeader: detailConfig.auth.header, authIn: detailConfig.auth.in, scripts: detailConfig.scripts, response: detailConfig.response }} />}
+    <AppModal open={!!detail} title={detail?.name ?? "Detail service"} description={detail?.code} onClose={() => setDetail(null)} size="xl" className="service-detail-modal" footer={<button type="button" className="primary-button" onClick={() => setDetail(null)}>Selesai</button>}>
+      {detail && detailConfig && <ApiServiceDocumentation service={{ ...detail, headers: detail.config?.requestHeaders ?? detailConfig.headers.map(header => ({ name: header.name, value: header.value, required: header.required, editable: header.editable, sensitive: header.sensitive, description: header.description })), parameters: detailConfig.parameters, body: detailConfig.body, authType: detail.config?.authType ?? detailConfig.auth.type, authHeader: detailConfig.auth.header, authIn: detailConfig.auth.in, scripts: detailConfig.scripts, response: detailConfig.response }} />}
     </AppModal>
 
-    <AppModal open={!!editor} title={editor && editor !== "new" ? "Edit service" : "Service baru"} onClose={() => { if (!busy && !scenarioEditor) setEditor(null); }} busy={busy} size="xl" className="service-editor-modal" footer={<><button type="button" className="secondary-button" disabled={busy} onClick={() => setEditor(null)}>Batal</button><Button busy={busy} onClick={() => void save()}>Simpan</Button></>}>
+    <AppModal open={!!editor} title={editor && editor !== "new" ? "Edit service" : "Service baru"} onClose={() => { if (!busy && !scenarioEditor) { editorRef.current = null; setEditor(null); } }} busy={busy} size="xl" className="service-editor-modal" footer={<><button type="button" className="secondary-button" disabled={busy} onClick={() => { editorRef.current = null; setEditor(null); }}>Batal</button><Button busy={busy} onClick={() => void save()}>Simpan</Button></>}>
       {editorError && <p className="form-error" role="alert">{editorError}</p>}
       <div className="form-grid">
         <label className="form-field"><span>Nama *</span><input required value={info.name} maxLength={120} onChange={event => setInfo({ ...info, name: event.target.value })} /></label>
         <label className="form-field"><span>Kode *</span><input required value={info.code} maxLength={64} onChange={event => setInfo({ ...info, code: event.target.value })} placeholder="balance-inquiry" /></label>
         <label className="form-field"><span>Method *</span><select required aria-label="Method service" value={info.method} onChange={event => setInfo({ ...info, method: event.target.value })}>{["GET", "POST", "PUT", "PATCH", "DELETE"].map(method => <option key={method}>{method}</option>)}</select></label>
         <label className="form-field wide"><span>Endpoint *</span><input required value={info.endpoint} onChange={event => setInfo({ ...info, endpoint: event.target.value })} placeholder="https://host/path/{id}" /></label>
-        <label className="form-field"><span>Kategori</span><input value={info.category} maxLength={80} onChange={event => setInfo({ ...info, category: event.target.value })} /></label>
-        <label className="form-field wide"><span>Deskripsi</span><input value={info.description} maxLength={500} onChange={event => setInfo({ ...info, description: event.target.value })} /></label>
         <label className="check-row compact"><input type="checkbox" checked={info.active} onChange={event => setInfo({ ...info, active: event.target.checked })} /><span>Aktif</span></label>
       </div>
       <p className="helper form-footnote">* wajib diisi</p>
@@ -271,15 +288,15 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
             <tbody>
               {config.headers.map(row => <tr key={row.id}>
                 {editingHeader === row.id ? <>
-                  <td><input aria-label="Nama parameter" required autoFocus value={row.name} placeholder="Authorization" onChange={event => updateHeader(row.id, { name: event.target.value })} /></td>
+                  <td><input aria-label="Nama parameter" required autoFocus value={row.name} placeholder="X-TIMESTAMP" onChange={event => updateHeader(row.id, { name: event.target.value })} /></td>
                   <td><input aria-label={`Deskripsi ${row.name || "parameter"}`} value={row.description} placeholder="Opsional" onChange={event => updateHeader(row.id, { description: event.target.value })} /></td>
                 </> : <>
-                  <td>{row.name || "—"}</td>
-                  <td>{row.description || "—"}</td>
+                  <td>{row.name || "-"}</td>
+                  <td>{row.description || "-"}</td>
                 </>}
                 <td><div className="inline-actions">
                   <IconButton action="edit" label={`Edit parameter ${row.name || ""}`} onClick={() => setEditingHeader(row.id)} />
-                  <IconButton action="delete" tone="danger" label={`Hapus parameter ${row.name || ""}`} onClick={() => removeHeader(row)} />
+                  <IconButton action="delete" tone="danger" label={`Hapus parameter ${row.name || ""}`} onClick={() => setPendingHeader(row)} />
                 </div></td>
               </tr>)}
             </tbody>
@@ -290,14 +307,11 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
       </div>}
       {tab === "Request Body" && <div className="form-grid">
         <label className="form-field"><span>Jenis</span><select aria-label="Jenis body" value={config.body.mode} onChange={event => setConfig({ ...config, body: { ...config.body, mode: event.target.value } })}><option value="none">Tidak ada</option><option value="json">JSON</option><option value="raw">Raw</option></select></label>
-        {config.body.mode !== "none" && <OptionalFields title="Template dan aturan body">
-        <label className="form-field wide"><span>Template</span><textarea className="json-editor" spellCheck={false} value={config.body.template} onChange={event => setConfig({ ...config, body: { ...config.body, template: event.target.value } })} /></label>
-        <label className="form-field"><span>Field wajib</span><input value={config.body.requiredFields} placeholder="accountNo, additionalInfo.nik" onChange={event => setConfig({ ...config, body: { ...config.body, requiredFields: event.target.value } })} /><small className="helper">Daftar kontrak. Mengosongkannya di API Workspace tetap terkirim.</small></label>
-        <label className="form-field"><span>Field identitas</span><input value={config.body.readOnlyFields} placeholder="partnerServiceId, additionalInfo.clientid" onChange={event => setConfig({ ...config, body: { ...config.body, readOnlyFields: event.target.value } })} /><small className="helper">Penanda saja. Di API Workspace nilainya tetap bisa diubah dan ikut terkirim.</small></label>
-        </OptionalFields>}
+        {config.body.mode !== "none" &&
+        <label className="form-field wide"><span>Template</span><textarea aria-label="Template" className="json-editor" spellCheck={false} value={config.body.template} onChange={event => setConfig({ ...config, body: { ...config.body, template: event.target.value } })} /></label>}
       </div>}
       {tab === "Skenario" && <div className="service-scenario-editor">
-        <ScenarioTable rows={config.response.scenarios} onEdit={row => { setScenarioError(""); setScenarioEditor({ id: row.id, draft: scenarioDraftFrom(row, namedHeaders()) }); }} onDelete={row => { if (!window.confirm(`Hapus skenario ${row.name || ""}?`)) return; setConfig({ ...config, response: { ...config.response, scenarios: config.response.scenarios.filter(item => item.id !== row.id) } }); }} />
+        <ScenarioTable rows={config.response.scenarios} onEdit={row => { setScenarioError(""); setScenarioEditor({ id: row.id, draft: scenarioDraftFrom(row, namedHeaders()) }); }} onDelete={setPendingScenario} />
         <Button onClick={() => { if (config.headers.some(row => !row.name.trim())) { setEditorError("Isi nama parameter header sebelum menambah skenario."); return; } setEditorError(""); setScenarioError(""); setScenarioEditor({ id: null, draft: emptyScenarioDraft(namedHeaders()) }); }}>Tambah skenario</Button>
       </div>}
     </AppModal>
@@ -306,5 +320,8 @@ export default function ApiServiceManager({ api, setError, setNotice }: { api: A
       {scenarioEditor && <ScenarioForm headers={namedHeaders()} value={scenarioEditor.draft} onChange={draft => { setScenarioError(""); setScenarioEditor({ ...scenarioEditor, draft }); }} />}
     </AppModal>
     <ApiServiceImportModal open={importOpen} api={api} onClose={() => setImportOpen(false)} onImported={load} />
+    {pendingService && <ConfirmDialog title="Konfirmasi Hapus" subject={pendingService.name} message={`Hapus ${pendingService.name}? History testing tetap tersimpan.`} busy={busy} onCancel={() => { if (!busy) setPendingService(null); }} onConfirm={() => void removeService(pendingService).then(() => setPendingService(null))} />}
+    {pendingHeader && <ConfirmDialog title="Konfirmasi Hapus" subject={pendingHeader.name || "Parameter"} message={config.response.scenarios.some(scenario => (scenario.values?.[pendingHeader.id] ?? "").trim()) ? `Hapus ${pendingHeader.name || "parameter"}? Nilai bawaan pada skenario ikut terhapus.` : `Hapus parameter ${pendingHeader.name || "ini"}?`} onCancel={() => setPendingHeader(null)} onConfirm={() => removeHeader(pendingHeader)} />}
+    {pendingScenario && <ConfirmDialog title="Konfirmasi Hapus" subject={pendingScenario.name} message={`Hapus skenario ${pendingScenario.name || "ini"}?`} onCancel={() => setPendingScenario(null)} onConfirm={() => { setConfig(current => ({ ...current, response: { ...current.response, scenarios: current.response.scenarios.filter(item => item.id !== pendingScenario.id) } })); setPendingScenario(null); }} />}
   </div>;
 }

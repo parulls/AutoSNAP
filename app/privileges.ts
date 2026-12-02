@@ -7,6 +7,7 @@ export const privilegeOptions=[
   {key:"user_management",label:"User Management"},
   {key:"history_all",label:"History Semua Pengguna"},
   {key:"api_workspace",label:"API Workspace"},
+  {key:"workspace_sensitive_response",label:"Lihat kredensial pada response langsung API Workspace"},
 ] as const;
 
 export type PrivilegeKey=typeof privilegeOptions[number]["key"];
@@ -31,6 +32,7 @@ const legacyModule:Record<string,PrivilegeKey>={
   user_management_delete:"user_management",
   history_all:"history_all",
   api_workspace:"api_workspace",
+  workspace_sensitive_response:"workspace_sensitive_response",
 };
 
 export function normalizePrivileges(value:unknown,role?:string):PrivilegeKey[]{

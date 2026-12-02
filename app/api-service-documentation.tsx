@@ -7,9 +7,9 @@ import { useState, type ReactNode } from "react";
 
 const SwaggerOperation = dynamic(() => import("./swagger-operation"), { ssr: false, loading: () => <p role="status">Memuat Swagger UI…</p> });
 
-export type RequestHeaderField = { name: string; value: string; required: boolean; editable: boolean; sensitive: boolean; source?: "master" | "script" | "bearer"; hasDefault?: boolean };
+export type RequestHeaderField = { description?: string; name: string; value: string; required: boolean; editable: boolean; sensitive: boolean; source?: "master" | "script" | "bearer"; hasDefault?: boolean };
 type ParameterField = { name: string; in: "query" | "path"; dataType: string; required: boolean; editable: boolean; defaultValue?: string; description?: string };
-type BodyConfig = { mode: string; template: string; editable: boolean; requiredFields: string[] | string; readOnlyFields: string[] | string };
+type BodyConfig = { mode: string; template: string; editable: boolean };
 type ResponseCodeField = { httpStatus: number | string | null; code: string; message: string; description?: string };
 type ResponseConfig = {
   expectedHttpStatus: number | string | null;
@@ -25,8 +25,6 @@ type DocumentedField = { path: string; type: string; required: boolean; descript
 export type ApiServiceDocumentationData = {
   name: string;
   code: string;
-  description?: string;
-  category?: string;
   active?: boolean;
   method: string;
   endpoint: string;
@@ -54,24 +52,24 @@ function names(value: string[] | string | undefined) {
   return Array.isArray(value) ? value : String(value ?? "").split(",").map(item => item.trim()).filter(Boolean);
 }
 
-function bodyFields(template: string, required: Set<string>) {
+function bodyFields(template: string) {
   let parsed: unknown;
-  try { parsed = JSON.parse(template); } catch { return [] as DocumentedField[]; }
-  const rows: DocumentedField[] = [];
+  try { parsed = JSON.parse(template); } catch { return [] as Pick<DocumentedField, "path" | "type" | "example">[]; }
+  const rows: Pick<DocumentedField, "path" | "type" | "example">[] = [];
   const visit = (value: unknown, path: string) => {
     if (rows.length >= 80) return;
     if (Array.isArray(value)) {
-      if (!value.length) rows.push({ path, type: "array", required: required.has(path), description: "", example: "[]" });
+      if (!value.length) rows.push({ path, type: "array", example: "[]" });
       else value.forEach((entry, index) => visit(entry, `${path}[${index}]`));
       return;
     }
     if (value && typeof value === "object") {
       const entries = Object.entries(value as Record<string, unknown>);
-      if (!entries.length) rows.push({ path, type: "object", required: required.has(path), description: "", example: "{}" });
+      if (!entries.length) rows.push({ path, type: "object", example: "{}" });
       else entries.forEach(([key, entry]) => visit(entry, path ? `${path}.${key}` : key));
       return;
     }
-    rows.push({ path, type: value === null ? "null" : typeof value, required: required.has(path), description: "", example: value == null ? "null" : String(value).slice(0, 80) });
+    rows.push({ path, type: value === null ? "null" : typeof value, example: value == null ? "null" : String(value).slice(0, 80) });
   };
   visit(parsed, "");
   return rows.filter(row => row.path);
@@ -86,7 +84,7 @@ function schemaObject(value: ResponseConfig["schema"]) {
   } catch { return null; }
 }
 
-function schemaFields(schema: Record<string, unknown> | null) {
+export function schemaFields(schema: Record<string, unknown> | null) {
   if (!schema) return [] as DocumentedField[];
   const rows: DocumentedField[] = [];
   const walk = (node: Record<string, unknown>, path: string, parentRequired: Set<string>) => {
@@ -103,7 +101,7 @@ function schemaFields(schema: Record<string, unknown> | null) {
         type: String(field.type ?? (field.properties ? "object" : "unknown")),
         required: required.has(name) || parentRequired.has(fieldPath),
         description: String(field.description ?? "").slice(0, 300),
-        example: exampleValue === undefined ? "—" : typeof exampleValue === "string" ? exampleValue.slice(0, 80) : JSON.stringify(exampleValue).slice(0, 80),
+        example: exampleValue === undefined ? "-" : typeof exampleValue === "string" ? exampleValue.slice(0, 80) : JSON.stringify(exampleValue).slice(0, 80),
       });
       if (field.properties) walk(field, fieldPath, parentRequired);
     }
@@ -130,11 +128,11 @@ function schemaExample(schema: Record<string, unknown> | null): unknown {
 }
 
 function endpointInfo(endpoint: string) {
-  const version = endpoint.match(/\/v(\d+(?:\.\d+){1,2})(?:\/|$)/i)?.[1] ?? "—";
+  const version = endpoint.match(/\/v(\d+(?:\.\d+){1,2})(?:\/|$)/i)?.[1] ?? "-";
   try {
     const url = new URL(endpoint);
     return { version, path: `${url.pathname}${url.search}` };
-  } catch { return { version, path: endpoint || "—" }; }
+  } catch { return { version, path: endpoint || "-" }; }
 }
 
 function requestSnippet(service: ApiServiceDocumentationData) {
@@ -142,11 +140,9 @@ function requestSnippet(service: ApiServiceDocumentationData) {
   const scripted = new Set(service.scripts.map(item => item.header.toLowerCase()));
   for (const header of service.headers) {
     const bearer = header.name.toLowerCase() === "authorization" && service.authType === "bearer";
-    const example = bearer ? "Bearer <access token request>" : scripted.has(header.name.toLowerCase()) ? "<dibentuk otomatis>" : `<${header.name}>`;
+    const example = bearer ? "Bearer <access token request>" : (scripted.has(header.name.toLowerCase()) || (header.name.toLowerCase() === "x-timestamp" && !header.value)) ? "<dibentuk otomatis>" : `<${header.name}>`;
     lines.push(`${header.name}: ${example}`);
   }
-  for (const script of service.scripts) if (!service.headers.some(header => header.name.toLowerCase() === script.header.toLowerCase())) lines.push(`${script.header}: <dibentuk otomatis>`);
-  if (service.body.mode === "json" && !service.headers.some(header => header.name.toLowerCase() === "content-type")) lines.push("Content-Type: application/json");
   if (service.body.mode !== "none" && service.body.template) lines.push("", service.body.template);
   return lines.join("\n");
 }
@@ -167,8 +163,7 @@ function Access({ editable }: { editable: boolean }) {
 export default function ApiServiceDocumentation({ service, onTryScenario, showSwagger = false }: { service: ApiServiceDocumentationData; onTryScenario?: (id: string) => void; showSwagger?: boolean }) {
   const tabs = ["Overview", "Request", "Response", "Contoh", ...(showSwagger ? ["Swagger UI"] : [])] as const;
   const [tab, setTab] = useState<(typeof tabs)[number]>("Overview");
-  const requiredBody = new Set(names(service.body.requiredFields));
-  const requestFields = service.body.mode === "json" ? bodyFields(service.body.template, requiredBody) : [];
+  const requestFields = service.body.mode === "json" ? bodyFields(service.body.template) : [];
   const schema = schemaObject(service.response.schema);
   const responseFields = schemaFields(schema);
   const responseCodes = service.response.responseCodes ?? [];
@@ -178,7 +173,7 @@ export default function ApiServiceDocumentation({ service, onTryScenario, showSw
     <div className="service-doc-overview">
       <div className="service-doc-heading">
         <span className={`method-label method-${service.method.toLowerCase()}`}>{service.method}</span>
-        <div><strong>{service.name || "Service belum diberi nama"}</strong><small>{[service.code, service.category].filter(Boolean).join(" · ") || "Konfigurasi baru"}</small></div>
+        <div><strong>{service.name || "Service belum diberi nama"}</strong><small>{service.code || "Konfigurasi baru"}</small></div>
       </div>
       <div className="service-doc-badges">
         <span className="status-badge">{service.authType === "none" ? "No Auth" : service.authType}</span>
@@ -193,11 +188,10 @@ export default function ApiServiceDocumentation({ service, onTryScenario, showSw
 
     {tab === "Swagger UI" && <SwaggerOperation service={service} />}
     {tab === "Overview" && <>
-      {service.description && <p className="service-doc-description">{service.description}</p>}
       <section className="service-doc-card">
         <h3>Informasi umum</h3>
         <dl className="service-spec-grid">
-          <div><dt>Service code</dt><dd>{service.code || "—"}</dd></div>
+          <div><dt>Service code</dt><dd>{service.code || "-"}</dd></div>
           <div><dt>Version</dt><dd>{endpoint.version}</dd></div>
           <div><dt>HTTP method</dt><dd>{service.method}</dd></div>
           <div><dt>Auth</dt><dd>{service.authType === "none" ? "No Auth" : service.authType}</dd></div>
@@ -216,12 +210,15 @@ export default function ApiServiceDocumentation({ service, onTryScenario, showSw
         `${param.in} / ${param.dataType}`,
         param.required ? "Ya" : "Tidak",
         <Access key="access" editable={param.editable} />,
-        param.defaultValue || "—",
+        param.defaultValue || "-",
       ])} />}
-      {!!service.headers.length && <DocTable title="Header" headers={["Nama", "Wajib", "Sumber nilai"]} rows={service.headers.map(header => [<strong key="name">{header.name}</strong>, header.required ? "Ya" : "Tidak", <Access key="access" editable={header.editable} />])} />}
-      {service.body.mode !== "none" && <DocTable title={`Request body · ${service.body.mode.toUpperCase()}`} headers={["Field", "Tipe", "Wajib", "Akses", "Contoh"]} rows={requestFields.length ? requestFields.map(field => [
-        <code key="field">{field.path}</code>, field.type, field.required ? "Ya" : "Tidak", <Access key="access" editable />, field.example,
-      ]) : [[<span key="body">Body raw</span>, service.body.mode, requiredBody.size ? "Ya" : "Tidak", <Access key="access" editable />, "Lihat contoh"]]} />}
+      {!!service.headers.length && <DocTable title="Header" headers={["Nama", "Deskripsi"]} rows={service.headers.map(header => [
+        <strong key="name">{header.name}</strong>,
+        header.description || (header.source === "script" ? "Dibentuk saat request dikirim" : "Diisi pada skenario atau saat pengujian"),
+      ])} />}
+      {service.body.mode !== "none" && <DocTable title={`Request body · ${service.body.mode.toUpperCase()}`} headers={["Field", "Tipe", "Akses", "Contoh"]} rows={requestFields.length ? requestFields.map(field => [
+        <code key="field">{field.path}</code>, field.type, <Access key="access" editable />, field.example,
+      ]) : [[<span key="body">Body raw</span>, service.body.mode, <Access key="access" editable />, "Lihat contoh"]]} />}
       {!service.parameters.length && !service.headers.length && service.body.mode === "none" && <p className="empty-note compact">Service ini tidak memiliki input request.</p>}
       {!!service.scripts.length && <section className="service-doc-card"><h3>Function otomatis</h3><div className="service-doc-functions">{service.scripts.map((script, index) => <span className="status-badge running" key={`${script.fn}-${script.header}-${index}`}>{functionNames[script.fn] ?? script.fn} → {script.header}</span>)}</div></section>}
     </>}
@@ -236,8 +233,8 @@ export default function ApiServiceDocumentation({ service, onTryScenario, showSw
         </div>
       </section>
       {!!service.response.scenarios?.length && <section className="service-doc-card"><h3>Skenario pengujian</h3><div className="scenario-cards">{service.response.scenarios.map(row => <article key={row.id} className="scenario-card"><header><strong>{row.name}</strong><span className="cell-caption">Expected HTTP {row.httpStatus}</span></header>{row.description ? <p>{row.description}</p> : null}{service.active && onTryScenario && <button type="button" className="text-button" onClick={() => onTryScenario(row.id)}>Gunakan skenario</button>}</article>)}</div></section>}
-      {!!responseFields.length && <DocTable title="Response body" headers={["Field", "Tipe", "Wajib", "Deskripsi", "Contoh"]} rows={responseFields.map(field => [<code key="field">{field.path}</code>, field.type, field.required ? "Ya" : "Tidak", field.description || "—", field.example])} />}
-      {!!responseCodes.length && <DocTable title="Daftar response code" headers={["HTTP", "Response code", "Message", "Keterangan"]} rows={responseCodes.map(item => [item.httpStatus || "—", <code key="code">{item.code}</code>, item.message, item.description || "—"])} />}
+      {!!responseFields.length && <DocTable title="Response body" headers={["Field", "Tipe", "Wajib", "Deskripsi", "Contoh"]} rows={responseFields.map(field => [<code key="field">{field.path}</code>, field.type, field.required ? "Ya" : "Tidak", field.description || "-", field.example])} />}
+      {!!responseCodes.length && <DocTable title="Daftar response code" headers={["HTTP", "Response code", "Message", "Keterangan"]} rows={responseCodes.map(item => [item.httpStatus || "-", <code key="code">{item.code}</code>, item.message, item.description || "-"])} />}
       {!responseFields.length && !responseCodes.length && <p className="empty-note compact">Schema dan daftar response code belum dikonfigurasi.</p>}
     </>}
 

@@ -95,6 +95,10 @@ export default function Dashboard({
     { label: "RUNNING", icon: "clock", value: running, status: "running", filterStatus: "RUNNING" },
   ];
 
+  const unconfirmed=history.summary.unconfirmed??0;
+  const showUnconfirmed=unconfirmed>0||filters.status==="UNCONFIRMED";
+  if(showUnconfirmed)statuses.push({label:"Hasil belum terkonfirmasi",icon:"clock",value:unconfirmed,status:"unconfirmed",filterStatus:"UNCONFIRMED"});
+
   const carry = useCallback((page: Target, run?: Run): WorkspaceFocus => ({
     token: Date.now(),
     page,
@@ -161,7 +165,7 @@ export default function Dashboard({
           const enabled = can(state.user, modulePrivilege[target]);
           const content = <>
             <span className="metric-icon"><UiIcon name={card.icon} size={20} /></span>
-            <span className="metric-description">{card.label}<strong>{history.summaryReady ? card.value : "—"}</strong></span>
+            <span className="metric-description">{card.label}<strong>{history.summaryReady ? card.value : "-"}</strong></span>
             {enabled && <UiIcon name="arrow" className="metric-link" />}
           </>;
           return enabled
@@ -173,7 +177,7 @@ export default function Dashboard({
         {statuses.map(card =>
           <button key={card.label} type="button" className={`status-filter ${card.status}`}
             aria-pressed={filters.status === card.filterStatus} onClick={() => applyStatusFilter(card.filterStatus)}>
-            <span><UiIcon name={card.icon} size={15} />{card.label}</span><strong>{history.summaryReady ? card.value : "—"}</strong>
+            <span><UiIcon name={card.icon} size={15} />{card.label}</span><strong>{history.summaryReady ? card.value : "-"}</strong>
           </button>)}
       </section>
 
@@ -200,7 +204,7 @@ export default function Dashboard({
                   <th>COMPLETED</th>
                   <th>ERROR</th>
                   <th>CANCELLED</th>
-                  <th>RUNNING</th>
+                  <th>RUNNING</th>{showUnconfirmed&&<th>Belum terkonfirmasi</th>}
                 </tr>
               </thead>
               <tbody>
@@ -217,7 +221,7 @@ export default function Dashboard({
                     <td>{row.completed}</td>
                     <td>{row.errors ?? 0}</td>
                     <td>{row.cancelled ?? 0}</td>
-                    <td>{row.running ?? 0}</td>
+                    <td>{row.running ?? 0}</td>{showUnconfirmed&&<td>{row.unconfirmed??0}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -263,12 +267,12 @@ export default function Dashboard({
                       {new Date(run.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}
                     </td>
                     {isAdmin && <td>{actor.text}</td>}
-                    <td>{String(context.service || named(request.service) || "—")}{run.mode === "api_workspace" && typeof context.scenarioName === "string" && <span className="cell-caption">{context.scenarioName}</span>}</td>
-                    <td>{String(context.environment || named(request.provider) || "—")}</td>
+                    <td>{String(context.service || named(request.service) || "-")}{run.mode === "api_workspace" && typeof context.scenarioName === "string" && <span className="cell-caption">{context.scenarioName}</span>}</td>
+                    <td>{String(context.environment || named(request.provider) || "-")}</td>
                     <td>{kindLabel}</td>
                     <td>
                       <span className={`status-badge ${statusClass(run.status)}`}>
-                        {run.status}
+                        {run.status==="UNCONFIRMED"?"Hasil belum terkonfirmasi":run.status}
                       </span>
                     </td>
                     <td>
@@ -320,7 +324,7 @@ function RunDetail({ run, onClose, onOpen }: { run: Run; onClose: () => void; on
         <dl className="detail-summary">
           <dt>Waktu</dt><dd>{new Date(run.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}</dd>
           <dt>Status</dt><dd>{run.status}</dd>
-          <dt>HTTP</dt><dd>{run.http_status ?? "—"}</dd>
+          <dt>HTTP</dt><dd>{run.http_status ?? "-"}</dd>
           <dt>Modul</dt><dd>{moduleForRun(run.mode)}</dd>
         </dl>
         <p className="helper">{evidence}</p>

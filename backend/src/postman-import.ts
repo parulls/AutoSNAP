@@ -25,15 +25,6 @@ export type ImportedPostmanCollection = {
   warnings: string[];
 };
 
-export type ImportedPostmanEnvironment = {
-  kind: "environment";
-  name: string;
-  variables: Array<{ key: string; value: string; sensitive: boolean }>;
-  warnings: string[];
-};
-
-export type ImportedPostmanDocument = ImportedPostmanCollection | ImportedPostmanEnvironment;
-
 const methods = new Set<WorkspaceMethod>(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 const sensitiveKey = /secret|token|password|private|api.?key|authorization|credential/i;
 
@@ -191,7 +182,7 @@ function parseRequest(item: JsonObject, folders: string[], inheritedAuth: Worksp
   };
 }
 
-export function parsePostman(source: string): ImportedPostmanDocument {
+export function parsePostman(source: string): ImportedPostmanCollection {
   const tooLarge = jsonDocumentError(source, "File Postman");
   if (tooLarge) throw workspaceError(tooLarge, 413);
   let document: unknown;
@@ -199,13 +190,7 @@ export function parsePostman(source: string): ImportedPostmanDocument {
   catch { throw workspaceError("File Postman bukan JSON yang valid."); }
   if (!object(document)) throw workspaceError("Isi file Postman tidak valid.");
   const warnings: string[] = [];
-  const scope = text(document._postman_variable_scope, 30).toLowerCase();
-  if (scope === "environment" || (Array.isArray(document.values) && !Array.isArray(document.item))) {
-    const variables = variableRows(document.values);
-    if (!variables.length) throw workspaceError("Postman Environment tidak memiliki variable aktif yang valid.");
-    return { kind: "environment", name: text(document.name, 120) || "Postman Environment", variables, warnings };
-  }
-  if (!Array.isArray(document.item)) throw workspaceError("File bukan Postman Collection v2.0/v2.1 atau Postman Environment.");
+  if (!Array.isArray(document.item)) throw workspaceError("Gunakan file Postman Collection v2.0/v2.1.");
   const info = object(document.info) ? document.info : {};
   const schema = text(info.schema, 300);
   if (schema && !/collection\/v2\.(0|1)\./i.test(schema)) warnings.push("Schema collection bukan v2.0/v2.1; field yang kompatibel tetap dicoba.");

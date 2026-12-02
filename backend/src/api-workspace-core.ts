@@ -428,7 +428,7 @@ export function validateApiResponse(input: {
     checks.push({ name: "Response code bisnis", status: matches ? "passed" : "failed", detail: actualCode ? `Expected ${input.expectedResponseCode}; actual ${actualCode}.` : "responseCode tidak ada di body. HTTP status tidak menggantikan kode bisnis." });
   } else if (actualCode && !input.scenarioExpectation) {
     const success = actualCode.startsWith("2");
-    checks.push({ name: "Response code bisnis", status: success ? "warning" : "failed", detail: success ? `Body berisi responseCode ${actualCode}, tetapi spesifikasi tidak menetapkan kode yang diharapkan.` : `HTTP ${input.httpStatus ?? "—"} tidak berarti transaksi berhasil. responseCode ${actualCode} bukan kode sukses.` });
+    checks.push({ name: "Response code bisnis", status: success ? "warning" : "failed", detail: success ? `Body berisi responseCode ${actualCode}, tetapi spesifikasi tidak menetapkan kode yang diharapkan.` : `HTTP ${input.httpStatus ?? "-"} tidak berarti transaksi berhasil. responseCode ${actualCode} bukan kode sukses.` });
   } else checks.push({ name: "Response code bisnis", status: "not_executed", detail: "Spesifikasi tidak menetapkan responseCode." });
   if (input.requestSchema !== undefined) {
     if (!input.requestSchema || !asObject(input.requestSchema)) checks.push({ name: "Request schema", status: "not_executed", detail: "Spesifikasi tidak memiliki request schema." });

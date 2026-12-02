@@ -20,12 +20,12 @@ export default function ConnectionForm({client,environment,user,users=[],api,rel
   }));
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   const set=(key:keyof typeof form,entry:string)=>setForm(current=>({...current,[key]:entry}));
-  const field=(key:keyof typeof form,label:string,multiline=false,secret=false)=><label className={`form-field${multiline?" wide":""}`}><span>{label}</span>{multiline?<textarea rows={4} required={label.endsWith("*")} value={form[key]} onChange={e=>set(key,e.target.value)} spellCheck={false} autoComplete="off"/>:secret?<PasswordInput value={form[key]} onChange={e=>set(key,e.target.value)} autoComplete="off"/>:<input type="text" required={label.endsWith("*")} value={form[key]} onChange={e=>set(key,e.target.value)} autoComplete="off"/>}</label>;
+  const field=(key:keyof typeof form,label:string)=><label className="form-field"><span>{label}</span><input type="text" required={label.endsWith("*")} value={form[key]} onChange={e=>set(key,e.target.value)} autoComplete="off"/></label>;
   async function save(event:FormEvent){
     event.preventDefault();setBusy(true);setError("");
     try{
       const result=await api("saveConnection",{name:form.name,environmentId:environment?.id,userId:form.userId,
-        client:{appName:form.appName,clientId:form.clientId,clientSecret:form.clientSecret,privateKey:form.privateKey,partnerIdSource:form.partnerIdSource,partnerId:form.partnerId,channelId:form.channelId,deviceId:form.deviceId,origin:form.origin,ipAddress:form.ipAddress,latitude:form.latitude,longitude:form.longitude},
+        client:{appName:form.appName,clientId:form.clientId,clientSecret:form.clientSecret,privateKey:form.privateKey.replace(/\\n/g,"\n"),partnerIdSource:form.partnerIdSource,partnerId:form.partnerId,channelId:form.channelId,deviceId:form.deviceId,origin:form.origin,ipAddress:form.ipAddress,latitude:form.latitude,longitude:form.longitude},
         environment:{mode:"portal",executionMode:"portal",authFlow:"token_b2b",useCase:"B2B"}});
       await reload();onSaved(result);
     }catch(e){setError((e as Error).message);}finally{setBusy(false);}
@@ -43,8 +43,19 @@ export default function ConnectionForm({client,environment,user,users=[],api,rel
         {form.partnerIdSource==="custom"&&field("partnerId","X-PARTNER-ID *")}
       </div>
       <details className="advanced-settings"><summary>Kredensial dan header opsional</summary><div className="form-grid">
-        {field("clientSecret","Client Secret",false,true)}
-        {field("privateKey","Private Key",true)}
+        <label className="form-field"><span>Client Secret</span><PasswordInput value={form.clientSecret} onChange={e=>set("clientSecret",e.target.value)} autoComplete="off"/></label>
+        <label className="form-field"><span>Private Key</span>
+          <PasswordInput aria-label="Private Key" value={form.privateKey} autoComplete="new-password" spellCheck={false}
+            onChange={event=>set("privateKey",event.target.value)}
+            onPaste={event=>{
+              const pasted=event.clipboardData.getData("text");
+              if(!/[\r\n]/.test(pasted)) return;
+              event.preventDefault();
+              const input=event.currentTarget;
+              input.setRangeText(pasted.replace(/\r\n?|\n/g,"\\n"),input.selectionStart??0,input.selectionEnd??input.value.length,"end");
+              set("privateKey",input.value);
+            }}/>
+        </label>
         {field("deviceId","X-DEVICE-ID")}
         {field("origin","ORIGIN")}
         {field("ipAddress","X-IP-ADDRESS")}

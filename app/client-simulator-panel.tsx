@@ -54,6 +54,9 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
   const [headerTouched,setHeaderTouched]=useState({partnerId:false,deviceId:false,channelId:false,externalId:false,body:false});
   const appliedDefaults=useRef({partnerId:"",deviceId:"",channelId:"",externalId:"",body:"{}"});
   const [busy,setBusy]=useState(false),[running,setRunning]=useState(false),[refreshing,setRefreshing]=useState(false),[progress,setProgress]=useState<TestProgress|null>(null),[progressKind,setProgressKind]=useState<"test"|"evidence">("test");
+  const [progressWarning,setProgressWarning]=useState("");
+  const [syncRunId,setSyncRunId]=useState("");
+  const [recoveredRun,setRecoveredRun]=useState<Run|null>(null);
   const progressIdRef=useRef("");
   const [resultId,setResultId]=useState<string|null>(null);
   const [historyRange,setHistoryRange]=useState(()=>rangeForPeriod("today"));
@@ -128,11 +131,39 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
     setScenarioId("");setScenarioAttempted(false);setConfirmDuplicate(false);loadDefaults(provider,service);
   }
   function snapUserLabel(user:Item){
-    const display=value(user,"displayUsername").trim();
-    if(display&&!display.includes("@"))return display;
     const name=user.name.trim().replace(/\s*\([^)]*@[^)]*\)\s*/g,"").trim();
     if(name&&!name.includes("@"))return name;
-    return "Username belum diisi";
+    return "Nama User SNAP belum diisi";
+  }
+
+  function pollProgress(id:string) {
+    let active=true, busy=false, failures=0, lastUpdate="";
+    setProgressWarning("");
+    const timer=window.setInterval(async()=>{
+      if(!active||busy)return;
+      busy=true;
+      try{
+        const next=await api("getProgress",{id}) as unknown as TestProgress;
+        if(!active)return;
+        failures=0;
+        lastUpdate=new Date().toLocaleTimeString("id-ID",{timeZone:"Asia/Jakarta"});
+        setProgress(next);
+        setProgressWarning("");
+      }catch{
+        if(active && ++failures>=3)setProgressWarning("Koneksi progres terganggu. "+(lastUpdate?"Pembaruan terakhir "+lastUpdate+" WIB.":"Menunggu pembaruan pertama."));
+      }finally{busy=false;}
+    },700);
+    return ()=>{active=false;window.clearInterval(timer);};
+  }
+
+  async function syncResult(id:string) {
+    historyData.refresh();
+    try {
+      await reload();
+      setSyncRunId("");
+    } catch {
+      setSyncRunId(id);
+    }
   }
 
   async function run(event:FormEvent){
@@ -160,13 +191,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
     const progressId=crypto.randomUUID();
     progressIdRef.current=progressId;
     setBusy(true);setRunning(true);setProgressKind("test");setResultId(null);setError("");setProgress({status:"queued",stage:"preparing",steps:[]});
-    let polling=true,pollBusy=false;
-    const timer=setInterval(async()=>{
-      if(!polling||pollBusy)return;
-      pollBusy=true;
-      try{const next=await api("getProgress",{id:progressId}) as unknown as TestProgress;if(polling)setProgress(next);}catch{/* progress row appears after the run is accepted */}
-      finally{pollBusy=false;}
-    },700);
+    const stopPolling=pollProgress(progressId);
     try{
       const response=await api("runClientSimulator",{
         progressId,providerId,serviceId,snapUserId,scenarioId,confirmDuplicateExternalId:confirmDuplicate,
@@ -183,15 +208,16 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
           }:{}),
         },
       });
+      stopPolling();
       try{setProgress(await api("getProgress",{id:progressId}) as unknown as TestProgress);}catch{/* the modal already has the last poll */}
       setNotice(`${String(response.activityName??"Client Simulator")} · ${String(response.status??"")} · PDF ${response.pdfReady?"tersimpan":"belum tersimpan"}`);
       setResultId(String(response.id??""));
-      await reload();
-      historyData.refresh();
+      await syncResult(String(response.id));
     }catch(e){
+      stopPolling();
       try{setProgress(await api("getProgress",{id:progressId}) as unknown as TestProgress);}catch{/* keep the last visible log */}
       setError((e as Error).message);
-    }finally{polling=false;clearInterval(timer);setRunning(false);setBusy(false);}
+    }finally{stopPolling();setRunning(false);setBusy(false);}
   }
 
   async function refreshPage(){
@@ -220,13 +246,13 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
   const joinEndpoint=(baseRaw:string,pathRaw:string)=>{
     const base=baseRaw.trim().replace(/\/$/,"");
     const path=pathRaw.trim();
-    if(!path)return base||"—";
+    if(!path)return base||"-";
     if(/^https?:\/\//i.test(path))return path;
     if(!base)return path;
     return `${base}${path.startsWith("/")?path:`/${path}`}`;
   };
-  const accessTokenUri=provider?joinEndpoint(value(provider,"baseUrl"),value(provider,"accessTokenUrl")||"/api/v1.0/access-token/b2b"):"—";
-  const serviceUri=provider&&service?joinEndpoint(value(provider,"baseUrl"),value(service,"path")||value(service,"serviceUrl")):"—";
+  const accessTokenUri=provider?joinEndpoint(value(provider,"baseUrl"),value(provider,"accessTokenUrl")||"/api/v1.0/access-token/b2b"):"-";
+  const serviceUri=provider&&service?joinEndpoint(value(provider,"baseUrl"),value(service,"path")||value(service,"serviceUrl")):"-";
 
   function countsOf(run:Run){return pdfCountsOf(run);}
   function officialActivity(value:string){return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)||/^\d{4,18}$/.test(value);}
@@ -241,27 +267,22 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
     setSelectedRun(null);setPreview(null);setTestingError(null);setError("");setNotice("");
     setReprocessingId(`${run.id}:${activityId}`);
     setProgress({status:"queued",stage:"pdf_reprocessing",steps:[]});
-    let polling=true,pollBusy=false;
-    const timer=setInterval(async()=>{
-      if(!polling||pollBusy)return;
-      pollBusy=true;
-      try{const next=await api("getProgress",{id:progressId}) as unknown as TestProgress;if(polling)setProgress(next);}catch{/* the row appears after the server accepts the retry */}
-      finally{pollBusy=false;}
-    },700);
+    const stopPolling=pollProgress(progressId);
     try{
       const result=await api("retryAspiEvidence",{id:run.id,activityId,progressId,confirmCrossUser:run.operator_id!==state.user?.id});
+      stopPolling();
       try{setProgress(await api("getProgress",{id:progressId}) as unknown as TestProgress);}catch{/* keep the last poll */}
       const stored=Number(result.stored??0),required=Number(result.required??0);
       if(result.status==="CANCELLED")setNotice("Pengambilan bukti dibatalkan. Transaksi tidak dikirim ulang.");
       else setNotice(result.status==="FAILED"?`PDF ${stored}/${required} tersimpan. Status tetap FAILED karena validasi sebelumnya gagal.`:`Bukti PDF ${stored}/${required}. Status pengujian tetap ${String(result.status??run.status)}. Transaksi tidak dikirim ulang.`);
-      await reload();historyData.refresh();
+      await syncResult(run.id);
     }catch(error){
       const message=(error as Error).message;
       let logged=false;
       try{const current=await api("getProgress",{id:progressId}) as unknown as TestProgress;setProgress(current);logged=current.steps.length>0;}catch{logged=false;}
       if(!logged)setProgress(current=>({status:"failed",stage:"finished",steps:[...(current?.steps??[]),{stage:"pdf_reprocessing",status:"failed",detail:message,at:new Date().toISOString()}]}));
       setError(message);
-    }finally{polling=false;clearInterval(timer);retryLock.current=false;setReprocessingId("");}
+    }finally{stopPolling();retryLock.current=false;setReprocessingId("");}
   }
   function pdfsOf(run:Run){
     const request=object(run.request)?run.request:null;
@@ -303,7 +324,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
   const expectation=selectedScenario&&service?presentScenarioExpectation(selectedScenario.id,service.data,selectedScenario.id==="CUSTOM"?customDraft:null):null;
   const historyRuns=historyData.runs.filter(r=>r.mode==="client_sim");
   // Session-only: Hasil Testing never falls back to History.
-  const latest=resultId?historyRuns.find(run=>run.id===resultId)??state.runs.find(run=>run.id===resultId&&run.mode==="client_sim")??null:null;
+  const latest=resultId?historyRuns.find(run=>run.id===resultId)??(recoveredRun?.id===resultId?recoveredRun:null)??state.runs.find(run=>run.id===resultId&&run.mode==="client_sim")??null:null;
   return <div className="testing-page">
     <div className="testing-toolbar"><IconButton action="refresh" disabled={formLocked} onClick={()=>refreshPage().catch(error=>setError((error as Error).message))} title={refreshing?"Memuat...":"Refresh"} aria-label={refreshing?"Memuat":"Refresh"}/></div>
     <form className="card test-form" onSubmit={run}>
@@ -336,8 +357,8 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
           </OptionalFields>
         </div>
       </>}
-      {expectation&&scenarioId!=="CUSTOM"&&<section aria-label="Expected Result"><h3>Expected Result</h3><dl className="expected-result"><div><dt>HTTP Status</dt><dd>{expectation.http}</dd></div><div><dt>SNAP Code</dt><dd>{expectation.code||`${expectation.pattern} · opsional`}</dd></div><div><dt>Response Message</dt><dd>{expectation.message||"—"}</dd></div></dl><p className="helper">{selectedScenario?selectedScenario.summary:"Pilih skenario pengujian terlebih dahulu."}</p></section>}
-      {expectation&&scenarioId==="CUSTOM"&&<section aria-label="Expected Result"><h3>Expected Result</h3><dl className="expected-result"><div><dt>HTTP Status</dt><dd>{expectation.http??"—"}</dd></div><div><dt>SNAP Code</dt><dd>{expectation.code||"opsional"}</dd></div><div><dt>Response Message</dt><dd>{expectation.message||"—"}</dd></div></dl><p className="helper">{selectedScenario?.summary}</p></section>}
+      {expectation&&scenarioId!=="CUSTOM"&&<section aria-label="Expected Result"><h3>Expected Result</h3><dl className="expected-result"><div><dt>HTTP Status</dt><dd>{expectation.http}</dd></div><div><dt>SNAP Code</dt><dd>{expectation.code||`${expectation.pattern} · opsional`}</dd></div><div><dt>Response Message</dt><dd>{expectation.message||"-"}</dd></div></dl><p className="helper">{selectedScenario?selectedScenario.summary:"Pilih skenario pengujian terlebih dahulu."}</p></section>}
+      {expectation&&scenarioId==="CUSTOM"&&<section aria-label="Expected Result"><h3>Expected Result</h3><dl className="expected-result"><div><dt>HTTP Status</dt><dd>{expectation.http??"-"}</dd></div><div><dt>SNAP Code</dt><dd>{expectation.code||"opsional"}</dd></div><div><dt>Response Message</dt><dd>{expectation.message||"-"}</dd></div></dl><p className="helper">{selectedScenario?.summary}</p></section>}
       {!selectedScenario&&<p className="helper">Pilih skenario pengujian terlebih dahulu.</p>}
       {provider&&<>
         <h3>Konfigurasi request</h3>
@@ -378,7 +399,16 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
         {pendingEvidence(latest).map(item=><button type="button" className="secondary-button" key={item.activityId} disabled={formLocked||reprocessingId===`${latest.id}:${item.activityId}`} onClick={()=>void retryEvidence(latest,item.activityId)}>{reprocessingId===`${latest.id}:${item.activityId}`?"Mengambil bukti...":"Proses Ulang Bukti"}</button>)}
       </div>:undefined}/>
 
-    {progress&&<TestingProgress product="Client Simulator" kind={progressKind} progress={progress} running={running||!!reprocessingId} formReady={!running&&!reprocessingId} onCancel={async()=>{await api("cancelRun",{id:progressIdRef.current});}} onClose={()=>setProgress(null)} onRetryEvidence={undefined}/>}
+    {syncRunId&&<p role="status">Hasil run {syncRunId} sudah tersimpan. Pembaruan tampilan gagal. <button type="button" className="text-button" onClick={async()=>{
+      try{
+        const {run}=await api("getRun",{id:syncRunId});
+        setRecoveredRun(run as Run);
+        setSelectedRun(run as Run);
+        setSyncRunId("");
+        historyData.refresh();
+      }catch(error){setError("Hasil tersimpan belum dapat dimuat. "+(error as Error).message);}
+    }}>Muat ulang hasil</button></p>}
+    {progress&&<TestingProgress connectionWarning={progressWarning} product="Client Simulator" kind={progressKind} progress={progress} running={running||!!reprocessingId} formReady={!running&&!reprocessingId} onCancel={async()=>{await api("cancelRun",{id:progressIdRef.current});}} onClose={()=>setProgress(null)} onRetryEvidence={undefined}/>}
 
     <section className="card history-card">
       <div className="section-header"><div><h2>History Testing</h2></div>
@@ -392,10 +422,10 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
           const evidence=pdfsOf(run).find(item=>item.pdfReady&&officialActivity(item.activityId));
           return <tr key={run.id}>
             <td>{new Date(run.created_at).toLocaleString("id-ID",{timeZone:"Asia/Jakarta"})}</td>
-            {canViewAll&&<td>{run.operator?.name??"—"}</td>}
+            {canViewAll&&<td>{run.operator?.name??"-"}</td>}
             <td>{name||run.notes||run.id}<span className="cell-caption">{pdfsOf(run).filter(item=>officialActivity(item.activityId)).map(item=>item.activityId).join(", ")||(run.mode==="client_sim"?"Activity ID belum tersedia":run.mode)}</span></td>
             <td><span className={`status-badge ${run.status.toLowerCase()}`}>{run.status}</span>{pdf.required>0&&pdf.ready<pdf.required&&<span className="cell-caption">Bukti belum lengkap</span>}</td>
-            <td>{run.http_status??"—"} / {pdf.required?`${pdf.ready}/${pdf.required}`:"—"}</td>
+            <td>{run.http_status??"-"} / {pdf.required?`${pdf.ready}/${pdf.required}`:"-"}</td>
             <td>{run.duration_ms??0} ms</td>
             <td><div className="inline-actions">
               <IconButton action="detail" onClick={()=>setSelectedRun(run)}/>

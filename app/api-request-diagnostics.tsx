@@ -100,12 +100,12 @@ export default function ApiRequestDiagnostics({ data }: { data: ApiDiagnosticDat
     {error && <div className="api-diagnostic-action"><strong>Yang perlu dilakukan</strong><p>{error.action}</p></div>}
 
     <dl className="api-diagnostic-meta">
-      <div><dt>Endpoint</dt><dd>{data.endpoint || "—"}</dd></div>
+      <div><dt>Endpoint</dt><dd>{data.endpoint || "-"}</dd></div>
       <div><dt>Durasi</dt><dd>{data.durationMs} ms</dd></div>
-      <div><dt>Resolved IP</dt><dd>{data.diagnostics?.resolvedAddresses?.join(", ") || "—"}</dd></div>
-      <div><dt>Timestamp</dt><dd>{data.diagnostics?.timestamp || "—"}</dd></div>
+      <div><dt>Resolved IP</dt><dd>{data.diagnostics?.resolvedAddresses?.join(", ") || "-"}</dd></div>
+      <div><dt>Timestamp</dt><dd>{data.diagnostics?.timestamp || "-"}</dd></div>
       <div><dt>Offset</dt><dd>{data.diagnostics?.timestampOffsetSeconds ?? 0} detik</dd></div>
-      <div><dt>History ID</dt><dd>{data.historyId || "—"}</dd></div>
+      <div><dt>History ID</dt><dd>{data.historyId || "-"}</dd></div>
     </dl>
 
     <button type="button" className="text-button api-copy-diagnostic" onClick={() => void copy()}>

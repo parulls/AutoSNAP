@@ -1,6 +1,9 @@
 import { createHash, createHmac, generateKeyPairSync, verify } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,6 +96,29 @@ test("service spec keeps a validated response-code catalog and exposes non-secre
   }), error => /HTTP status response code/.test(error.error));
 });
 
+test("master and workspace share declared header order and timestamp is resolved at send", () => {
+  const draft = service.normalizeServiceDraft({ code: "contracts", name: "Contracts", method: "POST", endpoint: "https://example.test/contracts", config: {
+    headers: [{ name: "CHANNEL-ID", value: "95221" }, { name: "x-Timestamp", required: true, value: "2000-01-01T00:00:00+07:00", description: "Waktu request" }],
+    body: { mode: "json", template: "{}" },
+  } });
+  const { config, endpoint, method } = draft;
+  const master = service.adminServiceView(config);
+  const catalog = service.userServiceView(config);
+  assert.deepEqual(master.requestHeaders.map(header => header.name), ["CHANNEL-ID", "x-Timestamp"]);
+  assert.deepEqual(master.requestHeaders, catalog.headerDefinitions);
+  assert.deepEqual(catalog.headers, catalog.headerDefinitions);
+  const send = headerOverrides => service.buildManagedRequest(endpoint, method, config, { headerOverrides }, crypto).headers;
+  const automatic = send({});
+  assert.equal(automatic.get("Content-Type"), "application/json");
+  assert.equal(automatic.get("X-TIMESTAMP"), "2000-01-01T00:00:00+07:00");
+  const id = catalog.headerDefinitions[1].id;
+  assert.equal(catalog.headerDefinitions[1].value, "2000-01-01T00:00:00+07:00");
+  const scenario = { values: { [id]: "explicit-scenario-time" } };
+  assert.equal(service.buildManagedRequest(endpoint, method, config, { scenario }, crypto).headers.get("X-TIMESTAMP"), "explicit-scenario-time");
+  assert.equal(send({ [id]: "explicit-test-time" }).get("X-TIMESTAMP"), "explicit-test-time");
+  assert.equal(send({ [id]: "" }).has("X-TIMESTAMP"), false);
+});
+
 test("nested body edits are sent, including an emptied required field", () => {
   const draft = service.normalizeServiceDraft({
     code: "create-va", name: "Create VA", method: "POST", endpoint: "http://127.0.0.1:9/create",
@@ -137,7 +163,7 @@ test("Create VA signs the submitted bearer and timestamp and keeps overrides loc
   assert.equal(draft.active, true);
   collection.variable.find(v => v.key === "b2bToken").value = "token-from-collection";
   assert.doesNotMatch(JSON.stringify(serviceDraftsFromPostman(JSON.stringify(collection)).drafts), /token-from-collection/);
-  assert.deepEqual(draft.config.body.readOnlyFields, ["partnerServiceId", "additionalInfo.clientid", "additionalInfo.prefix_real"]);
+  assert.deepEqual(Object.keys(draft.config.body).sort(), ["editable", "mode", "template"]);
   assert.match(draft.config.preRequest, /endPointUrl/);
   assert.match(draft.config.preRequest, /getXSignatureService\(\)/);
   assert.deepEqual(draft.config.scripts.map(item => item.fn), ["timestamp", "external_id", "snap_service"]);
@@ -173,20 +199,21 @@ test("Create VA signs the submitted bearer and timestamp and keeps overrides loc
   assert.equal(JSON.stringify(config), before);
 });
 
-test("Postman environment binding, escaped PEM and legacy single-line keys produce a verifiable RSA signature", () => {
+test("Postman collection binding, escaped PEM and legacy single-line keys produce a verifiable RSA signature", () => {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const pem = privateKey.export({ type: "pkcs8", format: "pem" });
   const source = JSON.stringify({
     variable: [{ key: "base-url", value: "https://example.test" }, { key: "qa.signer", value: "old" }],
     item: [{ name: "Token", event: [{ listen: "prerequest", script: { exec: [
-      'const privateKeyPem = pm.environment.get("qa.signer");', "getXSignatureAccessToken()",
+      'const privateKeyPem = pm.collectionVariables.get("qa.signer");', "getXSignatureAccessToken()",
     ] } }], request: { method: "POST", url: "{{base-url}}/token", header: [
       { key: "X-CLIENT-KEY", value: "client" }, { key: "X-TIMESTAMP", value: "{{stamp}}" }, { key: "X-SIGNATURE", value: "{{sig}}" },
     ] } }],
   });
   for (const value of [pem, pem.replaceAll("\n", "\\n"), pem.replaceAll("\n", "")]) {
-    const env = JSON.stringify({ values: [{ key: "qa.signer", value, type: "secret" }] });
-    const [raw] = serviceDraftsFromPostman(source, "", env).drafts;
+    const collection = JSON.parse(source);
+    collection.variable[1] = { key: "qa.signer", value, type: "secret" };
+    const [raw] = serviceDraftsFromPostman(JSON.stringify(collection)).drafts;
     const draft = service.normalizeServiceDraft(raw);
     const codec = require(join(root, "backend", "dist", "security.js"));
     const config = service.sealServiceConfig(draft.config, raw, codec);
@@ -254,8 +281,14 @@ test("assigned services stay visible for documentation while execution remains d
     assert.equal(JSON.parse(sent.body).accessToken, "[REDACTED]");
     assert.deepEqual(sent.headerRows.filter(row => row.key === "set-cookie").map(row => row.value), ["[REDACTED]", "[REDACTED]"]);
     await assert.rejects(() => workspace.run("workspaceExecute", { serviceId: saved.id }, userB), (error) => error.status === 403);
+    assert.equal(sent.bodyRedacted, true);
+    const live = await workspace.run("workspaceExecute", { serviceId: saved.id }, { ...userA, privileges: ["api_workspace", "workspace_sensitive_response"] });
+    assert.equal(JSON.parse(live.body).accessToken, "response-fixture-secret");
+    assert.equal(live.bodyRedacted, false);
+    const recorded = await db.one("SELECT response_json FROM autosnap_runs WHERE id=$1", [live.historyId]);
+    assert.doesNotMatch(JSON.stringify(recorded), /response-fixture-secret/);
     const scenario = { id: "inactive-account", kind: "negative", name: "Account inactive", description: "Gunakan rekening yang telah ditutup.", httpStatus: 403, code: "403xx05", message: "Account Inactive" };
-    await workspace.run("workspaceAdminSave", { id: saved.id, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/negative", config: { headers: [{ name: "Authorization", sensitive: true, required: true }], response: { scenarios: [scenario, { ...scenario, id: "wrong-message", message: "Invalid Account" }, { ...scenario, id: "wrong-code", code: "403xx06" }, { ...scenario, id: "http-only", code: "", message: "" }], expectedHttpStatus: 200, requiredFields: ["balance"] } } }, admin);
+    Object.assign(saved, await workspace.run("workspaceAdminSave", { id: saved.id, expectedVersion:saved.updatedAt, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/negative", config: { headers: [{ name: "Authorization", sensitive: true, required: true }], response: { scenarios: [scenario, { ...scenario, id: "wrong-message", message: "Invalid Account" }, { ...scenario, id: "wrong-code", code: "403xx06" }, { ...scenario, id: "http-only", code: "", message: "" }], expectedHttpStatus: 200, requiredFields: ["balance"] } } }, admin));
     await assert.rejects(() => workspace.run("workspaceExecute", { serviceId: saved.id, scenarioId: "other" }, userA), error => /skenario/.test(error.error));
     const negative = await workspace.run("workspaceExecute", { serviceId: saved.id, scenarioId: scenario.id, expectedHttpStatus: 200 }, userA);
     assert.equal(negative.validation, "passed");
@@ -269,18 +302,18 @@ test("assigned services stay visible for documentation while execution remains d
       assert.equal(result.validation, "passed");
       assert.equal(result.status, "PASSED");
     }
-    await workspace.run("workspaceAdminSave", { id: saved.id, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/slow", active: false, config: { headers: [{ name: "Authorization", sensitive: true, required: true }] } }, admin);
+    Object.assign(saved, await workspace.run("workspaceAdminSave", { id: saved.id, expectedVersion:saved.updatedAt, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/slow", active: false, config: { headers: [{ name: "Authorization", sensitive: true, required: true }] } }, admin));
     await assert.rejects(() => workspace.run("workspaceExecute", { serviceId: saved.id }, userA), (error) => /tidak aktif/.test(error.error));
     const assignedInactive = await workspace.run("workspaceCatalog", {}, userA);
     assert.equal(assignedInactive.services.length, 1);
     assert.equal(assignedInactive.services[0].active, false);
     await replaceServiceGrants(db, userA.id, [], admin.id);
-    await workspace.run("workspaceAdminSave", { id: saved.id, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/balance", active: true, config: { headers: [{ name: "Authorization", sensitive: true, required: true }] } }, admin);
+    Object.assign(saved, await workspace.run("workspaceAdminSave", { id: saved.id, expectedVersion:saved.updatedAt, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/balance", active: true, config: { headers: [{ name: "Authorization", sensitive: true, required: true }] } }, admin));
     await assert.rejects(() => workspace.run("workspaceExecute", { serviceId: saved.id }, userA), (error) => error.status === 403);
     await replaceServiceGrants(db, userA.id, [saved.id], admin.id);
     const timed = await workspace.run("workspaceExecute", { serviceId: saved.id, scenarioId: "inactive-account" }, userA);
     assert.equal(timed.httpStatus, 200);
-    await workspace.run("workspaceAdminSave", { id: saved.id, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/slow", active: true, config: { headers: [{ name: "Authorization", sensitive: true, required: true }] } }, admin);
+    Object.assign(saved, await workspace.run("workspaceAdminSave", { id: saved.id, expectedVersion:saved.updatedAt, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/slow", active: true, config: { headers: [{ name: "Authorization", sensitive: true, required: true }] } }, admin));
     const timeout = await workspace.run("workspaceExecute", { serviceId: saved.id, scenarioId: "inactive-account" }, userA);
     assert.equal(timeout.ok, false);
     assert.match(timeout.statusText, /Batas waktu/);
@@ -294,6 +327,48 @@ test("assigned services stay visible for documentation while execution remains d
     assert.deepEqual(history[0].request_json.request.diagnostics.resolvedAddresses, ["127.0.0.1"]);
     assert.equal(history[0].request_json.request.diagnostics.requestBytes, 0);
   } finally { await db.onModuleDestroy(); }
+});
+
+test("Workspace checkpoints survive finalization failure, reject duplicate dispatch and stale edits, and search all services",async()=>{
+  process.env.NODE_ENV="test";
+  process.env.AUTOSNAP_TEST_PGLITE="memory://workspace-checkpoint";
+  const db=new DatabaseService();
+  await db.onModuleInit();
+  try {
+    const actor={id:"admin-checkpoint",role:"admin"};
+    const now=new Date().toISOString();
+    await db.query("INSERT INTO autosnap_users (id,name,email,username,role,salt,password_hash,active,privileges,created_at) VALUES ($1,'Admin','a@example.test','checkpoint','admin','salt','hash',TRUE,'[]',$2)",[actor.id,now]);
+    const executionId="00000000-0000-4000-8000-000000000001";
+    let sends=0;
+    const workspace=new ApiWorkspace(db,async()=>{
+      sends++;
+      const pending=await db.one("SELECT status FROM autosnap_runs WHERE id=$1",[executionId]);
+      assert.equal(pending.status,"UNCONFIRMED");
+      return Response.json({ok:true});
+    });
+    const draft={code:"checkpoint",name:"ZZ Checkpoint",method:"POST",endpoint:"http://127.0.0.1:9/checkpoint",active:true,config:{}};
+    const saved=await workspace.run("workspaceAdminSave",draft,actor);
+    await assert.rejects(workspace.run("workspaceAdminSave",{...draft,id:saved.id},actor),error=>error.status===409);
+    const version=(await workspace.run("workspaceAdminList",{},actor)).services[0].updatedAt;
+    await workspace.run("workspaceAdminSave",{...draft,id:saved.id,expectedVersion:version},actor);
+    await assert.rejects(workspace.run("workspaceAdminSave",{...draft,id:saved.id,expectedVersion:version},actor),error=>error.status===409);
+    await db.query("INSERT INTO autosnap_api_services (id,code,name,method,endpoint,active,config,created_at,updated_at) SELECT 'row-'||i,'row-'||i,'AAA '||i,'GET','https://example.test',false,'{}'::jsonb,$1,$1 FROM generate_series(1,305) i",[now]);
+    const page=await workspace.run("workspaceAdminList",{search:"Checkpoint",status:"active",pageSize:1},actor);
+    assert.equal(page.total,1);
+    assert.equal(page.services[0].id,saved.id);
+    const grants=await workspace.run("workspaceGrantState",{pageSize:1,selectedIds:[saved.id]},actor);
+    assert.equal(grants.total,306);
+    assert.equal(grants.services.length,1);
+    assert.equal(grants.selectedServices[0].id,saved.id);
+    assert.equal((await workspace.run("workspaceGrantState",{search:"ZZ Checkpoint"},actor)).services[0].id,saved.id);
+    // Reject only the final history write after the local transport has acknowledged the request.
+    await db.query("ALTER TABLE autosnap_api_request_history ADD CONSTRAINT reject_result_fixture CHECK (false)");
+    const input={serviceId:saved.id,executionId};
+    await assert.rejects(workspace.run("workspaceExecute",input,actor),error=>error.code==="23514");
+    assert.equal((await db.one("SELECT status FROM autosnap_runs WHERE id=$1",[executionId])).status,"UNCONFIRMED");
+    await assert.rejects(workspace.run("workspaceExecute",input,actor),error=>error.status===409);
+    assert.equal(sends,1);
+  } finally {await db.onModuleDestroy();}
 });
 
 test("roles map menus and services; saving a role without API Workspace keeps existing grants", async () => {
@@ -324,6 +399,11 @@ test("roles map menus and services; saving a role without API Workspace keeps ex
     const role = await saveRole(db, { name: "QA Batch", description: "Pengujian batch", privileges: ["dashboard", "api_workspace"], serviceIds: [second.id] }, admin);
     assert.equal(role.id, "qa_batch");
     await applyRoleAccess(db, "member", role.id, admin);
+    // Invalid grant actor makes the FK write fail after the role definition was updated.
+    await assert.rejects(saveRole(db,{id:role.id,name:"Changed",privileges:["api_workspace"],serviceIds:[first.id]}, {id:"missing-actor",role:"admin"}));
+    assert.equal((await db.one("SELECT name FROM autosnap_roles WHERE id=$1",[role.id])).name,"QA Batch");
+    assert.deepEqual((await db.query("SELECT service_id FROM autosnap_api_service_grants WHERE user_id='member'")).map(row=>row.service_id),[second.id]);
+    assert.deepEqual((await db.query("SELECT service_id FROM autosnap_role_services WHERE role_id=$1",[role.id])).map(row=>row.service_id),[second.id]);
     const member = { id: "member", role: "qa_batch", privileges: ["dashboard", "api_workspace"] };
     assert.equal((await workspace.run("workspaceCatalog", {}, member)).services.length, 1);
     assert.equal((await workspace.run("workspaceCatalog", {}, admin)).services.length, 2);
@@ -402,7 +482,7 @@ test("HIT API asks the bank utility on the same host for the SNAP signature", as
   }
 });
 
-test("an edited body is sent three times, including identity fields and an empty required field", async () => {
+test("edited body values arrive unchanged, including identity fields and an empty required field", async () => {
   process.env.NODE_ENV = "test";
   process.env.AUTOSNAP_TEST_PGLITE = "memory://workspace-body-edit";
   const db = new DatabaseService();
@@ -429,6 +509,7 @@ test("an edited body is sent three times, including identity fields and an empty
     const { replaceServiceGrants } = require(join(root, "backend", "dist", "api-service-store.js"));
     await replaceServiceGrants(db, tester.id, [saved.id], admin.id);
     const cases = [
+      { blank: "", nullable: null, disabled: false, count: 0 },
       { partnerServiceId: "0000", virtualAccountName: "Salah", additionalInfo: { clientid: "xx" } },
       { partnerServiceId: "9296", virtualAccountName: "", additionalInfo: { clientid: "51" } },
       { partnerServiceId: "9296", virtualAccountName: "Asli", additionalInfo: { clientid: "51", extra: true } },
@@ -440,7 +521,7 @@ test("an edited body is sent three times, including identity fields and an empty
     }
     assert.deepEqual(seen.map(item => JSON.parse(item)), cases);
     await assert.rejects(() => workspace.run("workspaceExecute", { serviceId: saved.id, scenarioId: "neg-body", body: "{rusak" }, tester), error => /Body JSON tidak valid/.test(error.error));
-    assert.equal(seen.length, 3);
+    assert.equal(seen.length, cases.length);
   } finally {
     await db.onModuleDestroy();
   }
@@ -483,4 +564,80 @@ test("scenario defaults and explicit clears stay on that request", () => {
   assert.equal(scenarioHttpChecks(401, 401, null)[0].status, "passed");
   assert.equal(scenarioHttpChecks(401, 200, null)[0].status, "failed");
   assert.equal(scenarioHttpChecks(500, null, "connect timeout")[0].name, "Koneksi");
+});
+
+test("Workspace sends the chosen Authorization to a real local receiver and protects scenario defaults", async () => {
+  process.env.NODE_ENV = "test";
+  process.env.AUTOSNAP_TEST_PGLITE = "memory://workspace-receiver";
+  const received = [];
+  const receiver = createServer((request, response) => {
+    received.push(request.headers.authorization ?? null);
+    response.writeHead(request.headers.authorization ? 200 : 401, { "Content-Type": "application/json" });
+    response.end('{"accessToken":"dummy-issued","debug":"dummy-issued"}');
+  });
+  receiver.listen(0, "127.0.0.1");
+  await once(receiver, "listening");
+  const db = new DatabaseService();
+  try {
+    await db.onModuleInit();
+    const actor = { id: "receiver-admin", role: "admin" };
+    await db.query("INSERT INTO autosnap_users(id,email,username,name,salt,password_hash,role,created_at) VALUES ($1,'qa@example.test','qa-receiver','QA','salt','hash','admin',$2)", [actor.id, new Date().toISOString()]);
+    const workspace = new ApiWorkspace(db);
+    const key = "legacy:authorization";
+    const draft = { code: "receiver", name: "Receiver", method: "GET", endpoint: "http://127.0.0.1:" + receiver.address().port + "/check",
+      config: { headers: [{ name: "Authorization" }], response: { scenarios: [{ id: "auth", name: "Unauthorized", httpStatus: 401, values: { [key]: "Bearer dummy-default" } }] } } };
+    const saved = await workspace.run("workspaceAdminSave", draft, actor);
+    const { services } = await workspace.run("workspaceAdminList", {}, actor);
+    const shown = services.find(row => row.id === saved.id).config;
+    assert.deepEqual(shown.response.scenarios[0].configuredValueIds, [key]);
+    assert.doesNotMatch(JSON.stringify(shown), /dummy-default/);
+    await workspace.run("workspaceAdminSave", { ...draft, id: saved.id, expectedVersion:services.find(row=>row.id===saved.id).updatedAt, config: shown }, actor);
+    const atRest = await db.one("SELECT config FROM autosnap_api_services WHERE id=$1", [saved.id]);
+    assert.doesNotMatch(JSON.stringify(atRest), /dummy-default/);
+    for (const [overrides, expected] of [[{}, "FAILED"], [{ [key]: "Bearer dummy-manual" }, "FAILED"], [{ [key]: "" }, "PASSED"]]) {
+      const run = await workspace.run("workspaceExecute", { serviceId: saved.id, scenarioId: "auth", headerOverrides: overrides }, actor);
+      assert.equal(run.status, expected);
+      assert.equal(JSON.parse(run.body).accessToken, "dummy-issued");
+      const stored = await db.one("SELECT status,request_json,response_json FROM autosnap_runs WHERE id=$1", [run.historyId]);
+      assert.equal(stored.status, expected);
+      assert.doesNotMatch(JSON.stringify(stored), /dummy-default|dummy-manual|dummy-issued/);
+    }
+    assert.deepEqual(received, ["Bearer dummy-default", "Bearer dummy-manual", null]);
+  } finally {
+    await db.onModuleDestroy();
+    await new Promise(resolve => receiver.close(resolve));
+  }
+});
+
+test("migration archives existing service metadata and keeps the response contract and old run verdict", async () => {
+  const { PGlite } = require("@electric-sql/pglite");
+  const db = new PGlite();
+  try {
+    await db.exec("CREATE SCHEMA autosnap; SET search_path TO autosnap, public; CREATE TABLE autosnap_api_services(id text PRIMARY KEY,name text,active boolean,description text,category text,config jsonb); CREATE TABLE autosnap_runs(mode text,status text,request_json jsonb)");
+    const config = { body: { mode: "json", template: "{}", requiredFields: ["amount"], readOnlyFields: [] }, response: { requiredFields: ["responseCode"] } };
+    await db.query("INSERT INTO autosnap_api_services VALUES ('a','A',true,'Old description','Old group',$1)", [JSON.stringify(config)]);
+    await db.query("INSERT INTO autosnap_runs VALUES ('api_workspace','PASSED',$1)", [JSON.stringify({context:{scenario:{id:"case",values:{auth:"dummy-old"}}}})]);
+    const migration = await readFile(join(root,"migrations","027_workspace_contract.sql"), "utf8");
+    await db.transaction(tx => tx.exec(migration));
+    assert.deepEqual((await db.query("SELECT description,category,body_rules FROM autosnap_workspace_metadata_archive")).rows[0], {
+      description:"Old description",category:"Old group",body_rules:{requiredFields:["amount"],readOnlyFields:[]} });
+    assert.deepEqual((await db.query("SELECT config FROM autosnap_api_services")).rows[0].config, {body:{mode:"json",template:"{}"},response:config.response});
+    assert.deepEqual((await db.query("SELECT status,request_json FROM autosnap_runs")).rows[0], {status:"PASSED",request_json:{context:{scenario:{id:"case"}}}});
+  } finally { await db.close(); }
+});
+
+test("Postman reports unresolved variables and preserves encoded form values", () => {
+  const item = [
+    {name:"Unresolved",request:{method:"POST",url:"https://example.test/check?q={{missing}}",body:{mode:"raw",raw:"{{body}}"}}},
+    {name:"Encoded",request:{method:"POST",url:"https://example.test/form",body:{mode:"urlencoded",urlencoded:[{key:"name",value:"{{sample}}"}]}}},
+    {name:"Unknown host", event:[{listen:"prerequest",script:{exec:['endPointUrl = "/check"']}}], request:{url:"{{unknownHost}}{{endPointUrl}}"}},
+
+  ];
+  const result = serviceDraftsFromPostman(JSON.stringify({item,variable:[{key:"sample",value:"a+b"},{key:"base_url",value:"https://example.test"}]}));
+  assert.equal(result.drafts.length,2);
+  assert.ok(result.warnings.some(item => item.includes("Unknown host")));
+  assert.equal(result.drafts[0].active,false);
+  assert.ok(result.warnings.some(item => item.includes("Unresolved")));
+  assert.equal(result.drafts[1].config.body.template,"name=a%2Bb");
+  assert.equal(result.drafts[1].config.body.mode,"raw");
 });

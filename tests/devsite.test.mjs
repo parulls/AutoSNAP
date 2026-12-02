@@ -28,8 +28,16 @@ test("Dev Site drafts and endpoint-first services run with the right owner and p
   };
   try{
     await invoke("setup",{username:"admin-dev",email:"admin-dev@example.test",password:"long-password-123",recaptchaToken:"test-token"});
-    const user=(await invoke("save",{kind:"snap_user",name:"Mentor mengisi nanti",data:{}})).body;
-    const other=(await invoke("save",{kind:"snap_user",name:"User berbeda",data:{}})).body;
+    for (const data of [{}, { email: "invalid", password: "dummy" }, { email: "qa@example.test" }]) {
+      assert.equal((await invoke("save", {kind:"snap_user",name:"QA",data})).status,400);
+    }
+    const user=(await invoke("save",{kind:"snap_user",name:"Mentor",data:{email:"mentor@example.test",password:"dummy-password"}})).body;
+    const other=(await invoke("save",{kind:"snap_user",name:"User berbeda",data:{email:"other@example.test",password:"dummy-password"}})).body;
+    const previous = await db.one("SELECT data FROM autosnap_records WHERE id=$1",[user.id]);
+    assert.notEqual(previous.data.password,"dummy-password");
+    assert.equal((await invoke("save",{id:user.id,kind:"snap_user",name:"Mentor QA",data:{email:"mentor@example.test",password:""}})).status,200);
+    const edited = await db.one("SELECT data FROM autosnap_records WHERE id=$1",[user.id]);
+    assert.equal(edited.data.password,previous.data.password);
     const connection=await saveConnection(db,{name:"Dev Site belum lengkap",userId:user.id,environment:{mode:"live"}});
     const environment=await db.one("SELECT * FROM autosnap_records WHERE id=$1",[connection.id]);
     assert.equal(environment.data.mode,"portal","saveConnection always forces ASPI Sandbox");

@@ -37,7 +37,7 @@ function RoleDetail({ role, services, onClose }: { role: Role; services: Service
           <dl>
             <dt>Nama</dt><dd>{role.name}</dd>
             <dt>Jenis</dt><dd>{role.system ? "Sistem" : "Kustom"}</dd>
-            <dt>Deskripsi</dt><dd>{role.description || "—"}</dd>
+            <dt>Deskripsi</dt><dd>{role.description || "-"}</dd>
             <dt>Menu</dt><dd><div className="privilege-list">{menus.map(label => <span key={label}>{label}</span>)}</div></dd>
             <dt>Service API</dt><dd><div className="privilege-list">{serviceLines.map(item => <span key={item.key}>{item.label}</span>)}</div></dd>
           </dl>
@@ -51,6 +51,10 @@ function RoleDetail({ role, services, onClose }: { role: Role; services: Service
 export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isAdmin: boolean; setNotice: (message: string) => void }) {
   const [roles, setRoles] = useState<Role[]>([]);
   const [services, setServices] = useState<ServiceOption[]>([]);
+  const [serviceSearch,setServiceSearch]=useState("");
+  const [servicePage,setServicePage]=useState(1);
+  const [serviceTotal,setServiceTotal]=useState(0);
+  const [selectedServices,setSelectedServices]=useState<ServiceOption[]>([]);
   const [editing, setEditing] = useState<Role | "new" | null>(null);
   const [form, setForm] = useState({ name: "", description: "", privileges: ["dashboard"] as string[], serviceIds: [] as string[] });
   const [busy, setBusy] = useState(false);
@@ -66,12 +70,8 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
   const [pageSize, setPageSize] = useState(20);
 
   const load = useCallback(async () => {
-    const [roleData, serviceData] = await Promise.all([
-      api("roleList"),
-      api("workspaceGrantState", {}),
-    ]);
+    const roleData=await api("roleList");
     setRoles(Array.isArray(roleData.roles) ? roleData.roles as Role[] : []);
-    setServices(Array.isArray(serviceData.services) ? serviceData.services as ServiceOption[] : []);
   }, [api]);
 
   useEffect(() => {
@@ -84,6 +84,22 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
     }, 0);
     return () => { active = false; window.clearTimeout(timer); };
   }, [load]);
+
+  useEffect(()=>{
+    if(!editing&&!detail)return;
+    let active=true;
+    const timer=window.setTimeout(()=>{
+      const selectedIds=detail?.serviceIds ?? (editing&&editing!=="new"?editing.serviceIds:[]);
+      void api("workspaceGrantState",{page:servicePage,pageSize:20,search:serviceSearch,selectedIds}).then(result=>{
+        if(!active)return;
+        setServices((result.services??[]) as ServiceOption[]);
+        setSelectedServices((result.selectedServices??result.services??[]) as ServiceOption[]);
+        setServiceTotal(Number(result.total??(result.services as ServiceOption[])?.length??0));
+        if(result.page)setServicePage(Number(result.page));
+      }).catch(cause=>{if(active)setError((cause as Error).message);});
+    },150);
+    return ()=>{active=false;window.clearTimeout(timer);};
+  },[api,editing,detail,servicePage,serviceSearch]);
 
   async function refresh() {
     if (refreshing || busy) return;
@@ -100,6 +116,8 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
   }
 
   function open(role: Role | "new") {
+    setServiceSearch("");
+    setServicePage(1);
     setEditing(role);
     setError("");
     setForm(role === "new"
@@ -199,17 +217,17 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
         <td>{role.privileges.length}</td>
         <td>{role.allServices ? "Semua" : role.serviceIds.length}</td>
         <td><div className="inline-actions">
-          <IconButton action="detail" disabled={busy} onClick={() => setDetail(role)} />
+          <IconButton action="detail" disabled={busy} onClick={() => { setSelectedServices([]); setDetail(role); }} />
           {isAdmin && <IconButton action="edit" disabled={busy} onClick={() => open(role)} />}
           {isAdmin && !role.system && <IconButton action="delete" tone="danger" disabled={busy} onClick={() => setPending(role)} />}
         </div></td>
       </tr>)}
     </DataTable>
 
-    {detail && <RoleDetail role={detail} services={services} onClose={() => setDetail(null)} />}
+    {detail && <RoleDetail role={detail} services={selectedServices} onClose={() => setDetail(null)} />}
 
     {editing && <div className={`modal-backdrop${detail ? " nested" : ""}`}><form className="card edit-modal" onSubmit={save} role="dialog" aria-modal="true">
-      <div className="modal-header"><ModalBackButton onClick={() => setEditing(null)} disabled={busy} /><div><h2>{editing === "new" ? "Tambah peran" : `Edit peran — ${editing.name}`}</h2></div><button type="button" className="close-button" aria-label="Tutup" disabled={busy} onClick={() => setEditing(null)}><UiIcon name="close" /></button></div>
+      <div className="modal-header"><ModalBackButton onClick={() => setEditing(null)} disabled={busy} /><div><h2>{editing === "new" ? "Tambah peran" : `Edit peran - ${editing.name}`}</h2></div><button type="button" className="close-button" aria-label="Tutup" disabled={busy} onClick={() => setEditing(null)}><UiIcon name="close" /></button></div>
       <div className="modal-body">
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="form-grid">
@@ -220,10 +238,11 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
           {privilegeOptions.map(item => <label key={item.key}><input type="checkbox" checked={form.privileges.includes(item.key)} disabled={!!locked || (item.key === "api_workspace" && form.serviceIds.length > 0)} onChange={() => togglePrivilege(item.key)} /><span>{item.label}</span></label>)}
         </div></fieldset>
         <fieldset className="privilege-field"><legend>Service API</legend>
-          {locked ? <p className="helper">Admin dapat menguji seluruh service.</p> : <div className="privilege-options service-access-options">
+          {locked ? <p className="helper">Admin dapat menguji seluruh service.</p> : <><label className="form-field"><span>Cari service untuk peran</span><input type="search" value={serviceSearch} onChange={event=>{setServiceSearch(event.target.value);setServicePage(1);}} /></label>
+          <small>{form.serviceIds.length} service dipilih</small><div className="privilege-options service-access-options">
             {services.map(item => <label key={item.id}><input type="checkbox" checked={form.serviceIds.includes(item.id)} onChange={() => toggleService(item.id)} /><span>{item.method} {item.name}{item.active ? "" : " · Nonaktif"}</span></label>)}
-            {!services.length && <span>Belum ada service.</span>}
-          </div>}
+            {!services.length && <span>Service tidak ditemukan.</span>}
+          </div><PaginationBar page={servicePage} pageSize={20} total={serviceTotal} onPageChange={setServicePage}/></>}
         </fieldset>
         <p className="helper form-footnote">* wajib diisi</p>
       </div>

@@ -2,6 +2,13 @@ export const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="ob
 export const methods=["GET","POST","PUT","PATCH","DELETE","HEAD","OPTIONS"];
 export class MetadataError extends Error{readonly status=400;readonly error:string;constructor(message:string){super(message);this.error=message;}}
 export type Parameter={name:string;in:string;required:boolean;type?:string;description?:string;example?:unknown};
+export function parameterKey(location:string,name:string) {
+  return location+":"+(location==="header"?name.toLowerCase():name);
+}
+export function parameterValue(values:Record<string,unknown>, p:Pick<Parameter,"in"|"name">, qualified=false) {
+  const key=qualified?parameterKey(p.in,p.name):p.name;
+  return Object.hasOwn(values,key)?values[key]:undefined;
+}
 export type Expectation={expectedHttpStatus:number|null;expectedCode:string|null};
 export type AuthWorkflow={token:"b2b"|"provided"|"none";signature:"hmac"|"none";customerToken:"stored"|"none"};
 export function optionalExpectedCode(value:unknown):string|null{
@@ -14,7 +21,7 @@ export function validateConfig(raw:unknown):EndpointConfig{
   if(!object(raw)||raw.version!==1||!Array.isArray(raw.parameters)||!["unknown","none","b2b","b2b2c"].includes(String(raw.authFlow)))throw new MetadataError("Konfigurasi endpoint tidak valid.");
   if(!object(raw.responses)||(raw.requestSchema!==null&&!object(raw.requestSchema))||typeof raw.reviewed!=="boolean"||!Array.isArray(raw.warnings)||typeof raw.operationId!=="string"||raw.responseFormat!==undefined&&!["json","none"].includes(String(raw.responseFormat)))throw new MetadataError("Schema atau response konfigurasi tidak valid.");
   if(raw.parameters.length>100||raw.parameters.some(p=>!object(p)||typeof p.name!=="string"||!p.name||!['header','query','path'].includes(String(p.in))))throw new MetadataError("Parameter endpoint tidak valid.");
-  const names=raw.parameters.map(p=>String(p.name).toLowerCase());if(new Set(names).size!==names.length)throw new MetadataError("Nama parameter ganda memerlukan pemetaan yang tidak ambigu.");
+  const names=raw.parameters.map(p=>parameterKey(String(p.in),String(p.name)));if(new Set(names).size!==names.length)throw new MetadataError("Nama parameter ganda memerlukan pemetaan yang tidak ambigu.");
   const expectedCode=optionalExpectedCode(raw.expectedCode);
   if(raw.expectedHttpStatus!==null&&(!Number.isInteger(raw.expectedHttpStatus)||Number(raw.expectedHttpStatus)<100||Number(raw.expectedHttpStatus)>599))throw new MetadataError("Expected HTTP status tidak valid.");
   if(typeof raw.sourceUrl!=="string"||!raw.sourceUrl)throw new MetadataError("Referensi dokumentasi wajib diisi.");

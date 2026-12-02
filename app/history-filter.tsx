@@ -29,6 +29,7 @@ const statuses = [
   { value: "ERROR", label: "AUTOMATION / VALIDATION ERROR" },
   { value: "AUTOMATION_ERROR", label: "AUTOMATION_ERROR" },
   { value: "VALIDATION_ERROR", label: "VALIDATION_ERROR" },
+  { value: "UNCONFIRMED", label: "Hasil belum terkonfirmasi" },
   { value: "CANCELLED", label: "CANCELLED" },
 ];
 

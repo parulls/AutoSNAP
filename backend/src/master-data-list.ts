@@ -12,6 +12,11 @@ function escapeLike(value: string) {
 
 function toPublic(row: RecordRow) {
   const data = { ...row.data };
+  if (row.kind === "snap_user") {
+    if (!data.email && data.username) data.email = data.username;
+    delete data.displayUsername;
+    delete data.username;
+  }
   if (row.kind === "sim_provider") {
     const clientId = String(data.clientId ?? "").trim();
     const legacyKey = String(data.clientKey ?? "").trim();
@@ -86,8 +91,7 @@ export async function listMasterData(db: DatabaseService, viewer: Viewer, input:
     const idx = params.length;
     where += ` AND (
       LOWER(name) LIKE $${idx} ESCAPE '\\'
-      OR LOWER(COALESCE(data->>'email','')) LIKE $${idx} ESCAPE '\\'
-      OR LOWER(COALESCE(data->>'username','')) LIKE $${idx} ESCAPE '\\'
+      OR LOWER(COALESCE(data->>'email',data->>'username','')) LIKE $${idx} ESCAPE '\\'
       OR LOWER(COALESCE(data->>'team','')) LIKE $${idx} ESCAPE '\\'
       OR LOWER(COALESCE(data->>'path','')) LIKE $${idx} ESCAPE '\\'
       OR LOWER(COALESCE(data->>'method','')) LIKE $${idx} ESCAPE '\\'

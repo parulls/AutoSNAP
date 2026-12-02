@@ -159,9 +159,9 @@ test("six services execute the real headless form pipeline, signatures, positive
 test("headless GET signs the resolved path/query and empty body; none/provided workflows skip unnecessary dependencies",{skip:!chrome,timeout:45000},async()=>{
   process.env.AUTOSNAP_ENCRYPTION_KEY=randomBytes(32).toString("base64");
   const browser=await chromium.launch({executablePath:chrome,headless:true}),context=await browser.newContext(),calls=[];
-  const path="/api/v1.0/transfer-va/report/{reportId}",parameters={reportId:"fixture/one",page:"2",search:"a b"};
-  const definitions=[{name:"reportId",in:"path",required:true},{name:"page",in:"query",required:true},{name:"search",in:"query",required:true}];
-  const resolved=resolveRequestPath(path,definitions,parameters),secret="fixture-get-secret";
+  const path="/api/v1.0/transfer-va/report/{reportId}",parameters={"path:reportId":"fixture/one","query:page":"2","query:search":"a b","header:page":"header-value"};
+  const definitions=[{name:"reportId",in:"path",required:true},{name:"page",in:"query",required:true},{name:"page",in:"header",required:true},{name:"search",in:"query",required:true}];
+  const resolved=resolveRequestPath(path,definitions,parameters,true),secret="fixture-get-secret";
   const html=operationHtml(security[2],"POST",["Content-Type","X-TIMESTAMP","X-CLIENT-SECRET","HttpMethod","EndpoinUrl","AccessToken"],true)+operationHtml(path,"GET",headerNames,false,definitions.map(p=>({name:p.name,location:p.in})))+pageScript;
   let authFlow="b2b";
   await context.route("**/*",async route=>{
@@ -174,7 +174,7 @@ test("headless GET signs the resolved path/query and empty body; none/provided w
       const canonical=`GET:${resolved}:${headers.accesstoken}:${createHash("sha256").update("").digest("hex")}:${headers["x-timestamp"]}`;
       return send({signature:createHmac("sha512",secret).update(canonical).digest("hex")});
     }
-    assert.equal(url.pathname+url.search,resolved);assert.equal(req.method(),"GET");assert.equal(raw,"");
+    assert.equal(headers.page,"header-value");assert.equal(url.searchParams.get("page"),"2");assert.equal(url.pathname+url.search,resolved);assert.equal(req.method(),"GET");assert.equal(raw,"");
     if(authFlow==="b2b"){
       assert.equal(headers.authorization,"Bearer cached-valid-token");
       const canonical=`GET:${resolved}:cached-valid-token:${createHash("sha256").update("").digest("hex")}:${headers["x-timestamp"]}`;
@@ -186,7 +186,7 @@ test("headless GET signs the resolved path/query and empty body; none/provided w
   const engine=new PortalEngine({getAuthenticatedContext:async(u,h,validate)=>{const page=await context.newPage();assert.equal(await validate(page),true);return {page,release:async()=>page.close()};}},new AspiFormResolver());engine.activitiesInContext=async()=>[];
   try{
     let progress=[];
-    const base={user,client,path,method:"GET",body:{},portalUrl:origin+"/api-services/transfer-kredit/virtual-account#/VirtualAccount/fixtureReport",parameters,parameterDefinitions:definitions,externalId:"12345",extraHeaders:{},onProgress:async(stage,status)=>progress.push({stage,status})};
+    const base={user,client,path,method:"GET",body:{},portalUrl:origin+"/api-services/transfer-kredit/virtual-account#/VirtualAccount/fixtureReport",parameters,qualifiedParameters:true,parameterDefinitions:definitions,externalId:"12345",extraHeaders:{},onProgress:async(stage,status)=>progress.push({stage,status})};
     let result=await engine.hit({...base,authFlow,workflow:{token:"provided",signature:"hmac",customerToken:"none"}});
     assert.equal(result.status,200);assert.ok(result.request.automationChecks.every(c=>c.passed));assert.equal(result.request.body,null);assert.deepEqual(calls.map(c=>c.url.pathname),[security[2],resolved.split("?")[0]]);await result.evidenceSession.release();
     assert.ok(!progress.some(p=>p.stage==="signature_auth"));

@@ -48,9 +48,9 @@ export function ResultSummary({
         {latest && <span className={`status-badge ${latest.status.toLowerCase()}`}>{latest.status}</span>}
       </div>
       <div className="response-summary">
-        <div><span>HTTP Status</span><strong>{latest?.http_status ?? "—"}</strong></div>
-        <div><span>SNAP Code</span><strong>{latest?.response_code ?? "—"}</strong></div>
-        <div><span>PDF ASPI</span><strong>{`${pdf.ready}/${pdf.required || "—"}`}</strong></div>
+        <div><span>HTTP Status</span><strong>{latest?.http_status ?? "-"}</strong></div>
+        <div><span>SNAP Code</span><strong>{latest?.response_code ?? "-"}</strong></div>
+        <div><span>PDF ASPI</span><strong>{`${pdf.ready}/${pdf.required || "-"}`}</strong></div>
       </div>
       {notice}
       <pre className="response-code">{JSON.stringify(latest.response ?? null, null, 2)}</pre>

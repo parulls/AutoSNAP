@@ -7,7 +7,7 @@ import ModalBackButton from "./modal-back";
 export type ProgressStep={stage:string;status:string;detail?:string;at?:string};
 export type TestProgress={status:string;stage:string;steps:ProgressStep[]};
 
-/** Label tahap untuk pengguna operasional — hindari jargon teknis. */
+/** Label tahap untuk pengguna operasional - hindari jargon teknis. */
 const stageLabels:Record<string,string>={
   preparing:"Menyiapkan pengujian",
   signature_auth:"Memeriksa tanda tangan autentikasi",
@@ -54,6 +54,7 @@ type Props={
   running:boolean;
   formReady:boolean;
   accountBusy?:boolean;
+  connectionWarning?:string;
   onCancel:()=>Promise<void>;
   onClose:()=>void;
   onRetryEvidence?:()=>Promise<void>|void;
@@ -61,7 +62,7 @@ type Props={
   kind?: "test" | "evidence";
 };
 
-export default function TestingProgress({progress,running,formReady,accountBusy=false,onCancel,onClose,onRetryEvidence,product="Dev Site",kind="test"}:Props){
+export default function TestingProgress({progress,running,formReady,connectionWarning,accountBusy=false,onCancel,onClose,onRetryEvidence,product="Dev Site",kind="test"}:Props){
   const end=useRef<HTMLDivElement>(null),[cancelRequested,setCancelRequested]=useState(false),[cancelError,setCancelError]=useState("");
   const stopping=cancelRequested&&running;
   const ownActive=running||progress.status==="cancel_requested";
@@ -93,6 +94,7 @@ export default function TestingProgress({progress,running,formReady,accountBusy=
         <div>
           <h2 id="terminal-title">{evidence?"Proses ulang bukti":"Proses pengujian"}</h2>
           <p>{statusText}</p>
+          {running&&connectionWarning&&<p role="status">{connectionWarning}</p>}
         </div>
         <button type="button" className="close-button" onClick={onClose} disabled={!canClose} aria-label="Tutup" title={canClose?(formReady?"Tutup":"Tutup jendela (formulir masih terkunci)"):"Tidak dapat ditutup selama pengujian berjalan"}><UiIcon name="close"/></button>
       </div>
@@ -107,10 +109,10 @@ export default function TestingProgress({progress,running,formReady,accountBusy=
             return <div key={`${index}-${step.at??""}`} className={`terminal-line ${step.status}`}>
               <time>{time}</time>
               <span className="terminal-level">{statusLabel(step.status)}</span>
-              <span>{label}{detail?` — ${detail}`:""}</span>
+              <span>{label}{detail?` - ${detail}`:""}</span>
             </div>;
           })}
-          {cancelError&&<div className="terminal-line failed"><span className="terminal-level">Gagal</span><span>Pembatalan tidak berhasil — {cancelError}</span></div>}
+          {cancelError&&<div className="terminal-line failed"><span className="terminal-level">Gagal</span><span>Pembatalan tidak berhasil - {cancelError}</span></div>}
           {!ownActive&&accountBusy&&<div className="terminal-line failed"><span className="terminal-level">Terkunci</span><span>Formulir {product} masih terkunci karena akun portal yang sama sedang dipakai proses lain.</span></div>}
           <div ref={end}/>
         </div>

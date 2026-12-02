@@ -1,4 +1,4 @@
-import type {DatabaseService,RunRow} from "./database.service";
+import {transactionSession,type DatabaseService,type RunRow} from "./database.service";
 import {can} from "./privileges";
 
 export type HistoryViewer={id:string;role?:string;privileges?:unknown};
@@ -56,7 +56,7 @@ export async function readHistory(db:DatabaseService,viewerInput:string|HistoryV
   if(mode==="api_workspace")where+=" AND r.mode='api_workspace'";
 
   const status=String(input.status??"").trim().toUpperCase();
-  const allowedStatus=new Set(["PASSED","COMPLETED","FAILED","AUTOMATION_ERROR","VALIDATION_ERROR","CANCELLED","RUNNING","ERROR"]);
+  const allowedStatus=new Set(["PASSED","COMPLETED","FAILED","AUTOMATION_ERROR","VALIDATION_ERROR","CANCELLED","RUNNING","UNCONFIRMED","ERROR"]);
   if(status){
     if(!allowedStatus.has(status))throw {status:400,error:"Status history tidak valid."};
     if(status==="ERROR"){
@@ -107,18 +107,22 @@ export async function readHistory(db:DatabaseService,viewerInput:string|HistoryV
   if(search.length>120)throw {status:400,error:"Pencarian maksimal 120 karakter."};
   if(search){
     params.push(`%${escapeLike(search)}%`);
-    where+=` AND concat_ws(' ',r.status,r.response_code,r.notes,r.request_json->>'activityName',r.request_json->'context'->>'service',r.request_json->'service'->>'name',r.request_json->'context'->>'environment',r.request_json->'provider'->>'name',r.request_json->'context'->>'endpoint',r.request_json->'context'->>'method',COALESCE(r.request_json->'operator'->>'name',u.name),COALESCE(r.request_json->'operator'->>'username',u.username)) ILIKE $${params.length}`;
+    where+=` AND concat_ws(' ',r.id,r.status,r.response_code,r.notes,r.request_json->>'activityName',r.request_json->'context'->>'service',r.request_json->'service'->>'name',r.request_json->'context'->>'environment',r.request_json->'provider'->>'name',r.request_json->'context'->>'endpoint',r.request_json->'context'->>'method',COALESCE(r.request_json->'operator'->>'name',u.name),COALESCE(r.request_json->'operator'->>'username',u.username)) ILIKE $${params.length}`;
   }
 
   const from=`FROM autosnap_runs r LEFT JOIN autosnap_users u ON u.id=r.operator_id WHERE ${where}`;
-  const [rows,summary,byOperator,roleRows]=await Promise.all([
-    db.query<HistoryRow>(`SELECT r.*,u.name AS op_name,u.username AS op_username,u.role AS op_role,u.active AS op_active ${from} ORDER BY r.created_at DESC,r.id DESC LIMIT $${params.length+1} OFFSET $${params.length+2}`,[...params,limit,offset]),
-    db.one<{total:number;dev:number;simulator:number;workspace:number;passed:number;completed:number;failed:number;errors:number;cancelled:number;running:number}>(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE r.mode<>'mock' AND r.mode<>'client_sim' AND r.mode<>'api_workspace')::int AS dev,COUNT(*) FILTER (WHERE r.mode='client_sim')::int AS simulator,COUNT(*) FILTER (WHERE r.mode='api_workspace')::int AS workspace,COUNT(*) FILTER (WHERE UPPER(r.status)='PASSED')::int AS passed,COUNT(*) FILTER (WHERE UPPER(r.status)='COMPLETED')::int AS completed,COUNT(*) FILTER (WHERE UPPER(r.status)='FAILED')::int AS failed,COUNT(*) FILTER (WHERE UPPER(r.status) IN ('AUTOMATION_ERROR','VALIDATION_ERROR'))::int AS errors,COUNT(*) FILTER (WHERE UPPER(r.status)='CANCELLED')::int AS cancelled,COUNT(*) FILTER (WHERE UPPER(r.status)='RUNNING')::int AS running ${from}`,params),
+  const [rows,summary,byOperator,roleRows]=await db.transaction(async query=>{
+    await query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+    const session=transactionSession(query);
+    return Promise.all([
+    session.query<HistoryRow>(`SELECT r.*,u.name AS op_name,u.username AS op_username,u.role AS op_role,u.active AS op_active ${from} ORDER BY r.created_at DESC,r.id DESC LIMIT $${params.length+1} OFFSET $${params.length+2}`,[...params,limit,offset]),
+    session.one<{total:number;dev:number;simulator:number;workspace:number;passed:number;completed:number;failed:number;errors:number;cancelled:number;unconfirmed:number;running:number}>(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE r.mode<>'mock' AND r.mode<>'client_sim' AND r.mode<>'api_workspace')::int AS dev,COUNT(*) FILTER (WHERE r.mode='client_sim')::int AS simulator,COUNT(*) FILTER (WHERE r.mode='api_workspace')::int AS workspace,COUNT(*) FILTER (WHERE UPPER(r.status)='PASSED')::int AS passed,COUNT(*) FILTER (WHERE UPPER(r.status)='COMPLETED')::int AS completed,COUNT(*) FILTER (WHERE UPPER(r.status)='FAILED')::int AS failed,COUNT(*) FILTER (WHERE UPPER(r.status) IN ('AUTOMATION_ERROR','VALIDATION_ERROR'))::int AS errors,COUNT(*) FILTER (WHERE UPPER(r.status)='CANCELLED')::int AS cancelled,COUNT(*) FILTER (WHERE UPPER(r.status)='UNCONFIRMED')::int AS unconfirmed,COUNT(*) FILTER (WHERE UPPER(r.status)='RUNNING')::int AS running ${from}`,params),
     canViewAll
-      ? db.query<{operator_id:string|null;name:string;username:string;role:string;total:number;passed:number;failed:number;completed:number;errors:number;cancelled:number;running:number;dev:number;simulator:number;workspace:number}>(`SELECT r.operator_id,COALESCE(MAX(r.request_json->'operator'->>'name'),MAX(u.name),'Tidak diketahui') AS name,COALESCE(MAX(r.request_json->'operator'->>'username'),MAX(u.username),'-') AS username,COALESCE(MAX(r.request_json->'operator'->>'role'),MAX(CASE WHEN u.role='tester' THEN 'petugas' ELSE u.role END),'unknown') AS role,COUNT(*)::int AS total,COUNT(*) FILTER (WHERE UPPER(r.status)='PASSED')::int AS passed,COUNT(*) FILTER (WHERE UPPER(r.status)='FAILED')::int AS failed,COUNT(*) FILTER (WHERE UPPER(r.status)='COMPLETED')::int AS completed,COUNT(*) FILTER (WHERE UPPER(r.status) IN ('AUTOMATION_ERROR','VALIDATION_ERROR'))::int AS errors,COUNT(*) FILTER (WHERE UPPER(r.status)='CANCELLED')::int AS cancelled,COUNT(*) FILTER (WHERE UPPER(r.status)='RUNNING')::int AS running,COUNT(*) FILTER (WHERE r.mode<>'mock' AND r.mode<>'client_sim' AND r.mode<>'api_workspace')::int AS dev,COUNT(*) FILTER (WHERE r.mode='client_sim')::int AS simulator,COUNT(*) FILTER (WHERE r.mode='api_workspace')::int AS workspace ${from} GROUP BY r.operator_id ORDER BY total DESC,name ASC LIMIT 50`,params)
+      ? session.query<{operator_id:string|null;name:string;username:string;role:string;total:number;passed:number;failed:number;completed:number;errors:number;cancelled:number;unconfirmed:number;running:number;dev:number;simulator:number;workspace:number}>(`SELECT r.operator_id,COALESCE(MAX(r.request_json->'operator'->>'name'),MAX(u.name),'Tidak diketahui') AS name,COALESCE(MAX(r.request_json->'operator'->>'username'),MAX(u.username),'-') AS username,COALESCE(MAX(r.request_json->'operator'->>'role'),MAX(CASE WHEN u.role='tester' THEN 'petugas' ELSE u.role END),'unknown') AS role,COUNT(*)::int AS total,COUNT(*) FILTER (WHERE UPPER(r.status)='PASSED')::int AS passed,COUNT(*) FILTER (WHERE UPPER(r.status)='FAILED')::int AS failed,COUNT(*) FILTER (WHERE UPPER(r.status)='COMPLETED')::int AS completed,COUNT(*) FILTER (WHERE UPPER(r.status) IN ('AUTOMATION_ERROR','VALIDATION_ERROR'))::int AS errors,COUNT(*) FILTER (WHERE UPPER(r.status)='CANCELLED')::int AS cancelled,COUNT(*) FILTER (WHERE UPPER(r.status)='UNCONFIRMED')::int AS unconfirmed,COUNT(*) FILTER (WHERE UPPER(r.status)='RUNNING')::int AS running,COUNT(*) FILTER (WHERE r.mode<>'mock' AND r.mode<>'client_sim' AND r.mode<>'api_workspace')::int AS dev,COUNT(*) FILTER (WHERE r.mode='client_sim')::int AS simulator,COUNT(*) FILTER (WHERE r.mode='api_workspace')::int AS workspace ${from} GROUP BY r.operator_id ORDER BY total DESC,name ASC LIMIT 50`,params)
       : Promise.resolve([]),
-    db.query<{id:string;name:string}>("SELECT id,name FROM autosnap_roles"),
-  ]);
+    session.query<{id:string;name:string}>("SELECT id,name FROM autosnap_roles"),
+    ] as const);
+  });
   const roleName=new Map(roleRows.map(role=>[role.id,role.name]));
   const operators=byOperator.map(row=>{
     const role=row.role==="tester"?"petugas":row.role;
