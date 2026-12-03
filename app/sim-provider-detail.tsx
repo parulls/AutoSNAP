@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { Api, Item } from "./model";
+import Button from "./button";
 import IconButton from "./icon-button";
 import DataTable from "./data-table";
 import PaginationBar, { PageSizeSelect } from "./pagination-bar";
@@ -47,6 +48,7 @@ export default function SimProviderDetail({
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState("");
   const [confirmClose, setConfirmClose] = useState(false);
+  const [detailService, setDetailService] = useState<Item | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -103,7 +105,7 @@ export default function SimProviderDetail({
             <div className="inline-actions">
               {canMutate && <IconButton action="edit" disabled={busy} onClick={onEditProvider} label="Edit penyedia" />}
             </div>
-            <button type="button" className="secondary-button" disabled={busy} onClick={requestClose}>Tutup</button>
+            <Button variant="secondary" disabled={busy} onClick={requestClose}>Tutup</Button>
           </div>
         }
       >
@@ -115,7 +117,7 @@ export default function SimProviderDetail({
             </div>
           </div>
           <DataTable
-            columns={["NAMA", "METHOD / PATH", "DIPERBARUI", ...(canMutate ? ["AKSI"] : [])]}
+            columns={["NAMA", "METHOD / PATH", "DIPERBARUI", "AKSI"]}
             busy={loading}
             error={listError}
             empty="Belum ada API Service pada penyedia ini."
@@ -127,7 +129,7 @@ export default function SimProviderDetail({
                   <input aria-label="Cari API Service penyedia" value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} placeholder="Nama, method, atau path" />
                 </label>
                 <PageSizeSelect pageSize={pageSize} busy={loading} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
-                {canMutate && <IconButton action="add" tone="primary" disabled={busy} onClick={onAddService} label="Tambah API Service" />}
+                {canMutate && <IconButton action="add" disabled={busy} onClick={onAddService} label="Tambah API Service" />}
               </div>
             }
             footer={<PaginationBar page={page} pageSize={pageSize} total={total} busy={loading} onPageChange={setPage} />}
@@ -137,19 +139,57 @@ export default function SimProviderDetail({
                 <td><strong>{item.name}</strong></td>
                 <td>{[value(item, "method") || "POST", value(item, "path") || value(item, "serviceUrl")].filter(Boolean).join(" ")}</td>
                 <td>{new Date(item.updatedAt).toLocaleDateString("id-ID")}</td>
-                {canMutate && (
-                  <td>
-                    <div className="inline-actions">
-                      <IconButton action="edit" disabled={busy} onClick={() => onEditService(item)} />
-                      <IconButton action="delete" tone="danger" disabled={busy} onClick={() => onDeleteService(item)} />
-                    </div>
-                  </td>
-                )}
+                <td>
+                  <div className="inline-actions">
+                    <IconButton action="detail" size="sm" label={`Detail ${item.name}`} disabled={busy} onClick={() => setDetailService(item)} />
+                    {canMutate && <IconButton action="edit" size="sm" disabled={busy} onClick={() => onEditService(item)} />}
+                    {canMutate && <IconButton action="delete" size="sm" disabled={busy} onClick={() => onDeleteService(item)} />}
+                  </div>
+                </td>
               </tr>
             ))}
           </DataTable>
         </div>
       </AppModal>
+
+      {detailService && (
+        <AppModal
+          open
+          layer="nested"
+          size="lg"
+          title={detailService.name}
+          description={`${value(detailService, "method") || "POST"} ${value(detailService, "path") || value(detailService, "serviceUrl") || "-"}`}
+          labelledBy="sim-service-detail-title"
+          onClose={() => setDetailService(null)}
+          footer={
+            <div className="modal-footer-spread">
+              <div className="inline-actions">
+                {canMutate && <IconButton action="edit" disabled={busy} label="Edit API Service" onClick={() => { const target = detailService; setDetailService(null); onEditService(target); }} />}
+              </div>
+              <Button variant="secondary" onClick={() => setDetailService(null)}>Tutup</Button>
+            </div>
+          }
+        >
+          <section className="detail-summary" aria-label="Ringkasan API Service">
+            <dl>
+              <dt>Method</dt><dd>{value(detailService, "method") || "POST"}</dd>
+              <dt>Endpoint</dt><dd>{value(detailService, "path") || value(detailService, "serviceUrl") || "-"}</dd>
+              <dt>Expected HTTP</dt><dd>{value(detailService, "expectedHttpStatus") || "-"}</dd>
+              <dt>Expected SNAP Code</dt><dd>{value(detailService, "expectedCode") || "-"}</dd>
+              <dt>X-PARTNER-ID</dt><dd>{value(detailService, "partnerId") || "Mengikuti penyedia"}</dd>
+              <dt>X-DEVICE-ID</dt><dd>{value(detailService, "deviceId") || "Mengikuti penyedia"}</dd>
+              <dt>CHANNEL-ID</dt><dd>{value(detailService, "channelId") || "Mengikuti penyedia"}</dd>
+              <dt>Diperbarui</dt><dd>{new Date(detailService.updatedAt).toLocaleString("id-ID")}</dd>
+            </dl>
+          </section>
+          {value(detailService, "defaultBody") && (
+            <details className="json-fold" open>
+              <summary>Default Request Body</summary>
+              <pre className="snippet-code">{value(detailService, "defaultBody")}</pre>
+            </details>
+          )}
+        </AppModal>
+      )}
 
       {confirmClose && (
         <div className="modal-backdrop confirm" onClick={(event) => { if (event.target === event.currentTarget) setConfirmClose(false); }}>
@@ -160,8 +200,8 @@ export default function SimProviderDetail({
               <button type="button" className="close-button" aria-label="Tutup" onClick={() => setConfirmClose(false)}><UiIcon name="close" size={18} /></button>
             </div>
             <div className="modal-footer">
-              <button type="button" className="secondary-button" onClick={() => setConfirmClose(false)}>Batal</button>
-              <button type="button" className="danger-button" onClick={() => { setConfirmClose(false); onClose(); }}>Konfirmasi</button>
+              <Button variant="secondary" onClick={() => setConfirmClose(false)}>Batal</Button>
+              <Button variant="danger" onClick={() => { setConfirmClose(false); onClose(); }}>Konfirmasi</Button>
             </div>
           </div>
         </div>

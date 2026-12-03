@@ -1,3 +1,5 @@
+export const DEFAULT_SNAP_CHANNEL_ID = "95221";
+
 const aliases: Record<string, string[]> = {
   deviceId: ["deviceId", "device_id", "x-device-id", "X-DEVICE-ID"],
   channelId: ["channelId", "channel_id", "CHANNEL-ID", "channel-id"],
@@ -31,6 +33,6 @@ export function withSentProfile<T extends { data: Record<string, unknown> }>(cli
     const resolved = sentProfileField(client, site, key);
     if (resolved) data[key] = resolved;
   }
-  if (!profileField(data, "channelId")) data.channelId = "95221";
+  if (!profileField(data, "channelId")) data.channelId = DEFAULT_SNAP_CHANNEL_ID;
   return { ...client, data };
 }

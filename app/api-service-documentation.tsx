@@ -1,6 +1,7 @@
 "use client";
 
 import { navigateTabs } from "./tabs";
+import Button from "./button";
 import dynamic from "next/dynamic";
 import type { Scenario } from "./service-scenarios";
 import { useState, type ReactNode } from "react";
@@ -24,8 +25,6 @@ type DocumentedField = { path: string; type: string; required: boolean; descript
 
 export type ApiServiceDocumentationData = {
   name: string;
-  code: string;
-  active?: boolean;
   method: string;
   endpoint: string;
   headers: RequestHeaderField[];
@@ -140,7 +139,7 @@ function requestSnippet(service: ApiServiceDocumentationData) {
   const scripted = new Set(service.scripts.map(item => item.header.toLowerCase()));
   for (const header of service.headers) {
     const bearer = header.name.toLowerCase() === "authorization" && service.authType === "bearer";
-    const example = bearer ? "Bearer <access token request>" : (scripted.has(header.name.toLowerCase()) || (header.name.toLowerCase() === "x-timestamp" && !header.value)) ? "<dibentuk otomatis>" : `<${header.name}>`;
+    const example = bearer ? "Bearer <access token request>" : scripted.has(header.name.toLowerCase()) ? "<dibentuk otomatis>" : `<${header.name}>`;
     lines.push(`${header.name}: ${example}`);
   }
   if (service.body.mode !== "none" && service.body.template) lines.push("", service.body.template);
@@ -173,11 +172,10 @@ export default function ApiServiceDocumentation({ service, onTryScenario, showSw
     <div className="service-doc-overview">
       <div className="service-doc-heading">
         <span className={`method-label method-${service.method.toLowerCase()}`}>{service.method}</span>
-        <div><strong>{service.name || "Service belum diberi nama"}</strong><small>{service.code || "Konfigurasi baru"}</small></div>
+        <div><strong>{service.name || "Service belum diberi nama"}</strong></div>
       </div>
       <div className="service-doc-badges">
         <span className="status-badge">{service.authType === "none" ? "No Auth" : service.authType}</span>
-        {typeof service.active === "boolean" && <span className={`status-badge ${service.active ? "passed" : "skipped"}`}>{service.active ? "Aktif" : "Nonaktif"}</span>}
       </div>
       <div className="service-doc-endpoint"><span>Endpoint</span><code>{service.endpoint || "Endpoint belum diisi"}</code></div>
     </div>
@@ -191,7 +189,6 @@ export default function ApiServiceDocumentation({ service, onTryScenario, showSw
       <section className="service-doc-card">
         <h3>Informasi umum</h3>
         <dl className="service-spec-grid">
-          <div><dt>Service code</dt><dd>{service.code || "-"}</dd></div>
           <div><dt>Version</dt><dd>{endpoint.version}</dd></div>
           <div><dt>HTTP method</dt><dd>{service.method}</dd></div>
           <div><dt>Auth</dt><dd>{service.authType === "none" ? "No Auth" : service.authType}</dd></div>
@@ -232,7 +229,7 @@ export default function ApiServiceDocumentation({ service, onTryScenario, showSw
           {names(service.response.requiredFields).map(field => <span className="status-badge" key={field}>{field} wajib ada</span>)}
         </div>
       </section>
-      {!!service.response.scenarios?.length && <section className="service-doc-card"><h3>Skenario pengujian</h3><div className="scenario-cards">{service.response.scenarios.map(row => <article key={row.id} className="scenario-card"><header><strong>{row.name}</strong><span className="cell-caption">Expected HTTP {row.httpStatus}</span></header>{row.description ? <p>{row.description}</p> : null}{service.active && onTryScenario && <button type="button" className="text-button" onClick={() => onTryScenario(row.id)}>Gunakan skenario</button>}</article>)}</div></section>}
+      {!!service.response.scenarios?.length && <section className="service-doc-card"><h3>Skenario pengujian</h3><div className="scenario-cards">{service.response.scenarios.map(row => <article key={row.id} className="scenario-card"><header><strong>{row.name}</strong><span className="cell-caption">Expected HTTP {row.httpStatus}</span></header>{row.description ? <p>{row.description}</p> : null}{onTryScenario && <Button variant="text" onClick={() => onTryScenario(row.id)}>Gunakan skenario</Button>}</article>)}</div></section>}
       {!!responseFields.length && <DocTable title="Response body" headers={["Field", "Tipe", "Wajib", "Deskripsi", "Contoh"]} rows={responseFields.map(field => [<code key="field">{field.path}</code>, field.type, field.required ? "Ya" : "Tidak", field.description || "-", field.example])} />}
       {!!responseCodes.length && <DocTable title="Daftar response code" headers={["HTTP", "Response code", "Message", "Keterangan"]} rows={responseCodes.map(item => [item.httpStatus || "-", <code key="code">{item.code}</code>, item.message, item.description || "-"])} />}
       {!responseFields.length && !responseCodes.length && <p className="empty-note compact">Schema dan daftar response code belum dikonfigurasi.</p>}

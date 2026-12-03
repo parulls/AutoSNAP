@@ -125,11 +125,16 @@ export function unknownPartnerId(current: string, configured?: string) {
   return candidate;
 }
 
-export function duplicateExternalIdAllowed(baseUrl: string, explicitlyAllowed: boolean) {
+const NON_PROD_ENV_TYPES = new Set(["sandbox", "dev", "development", "uat", "sit", "staging", "test"]);
+
+export function duplicateExternalIdAllowed(baseUrl: string, explicitlyAllowed: boolean, environmentType?: unknown) {
   if (explicitlyAllowed) return true;
+  const envType = String(environmentType ?? "").trim().toLowerCase();
+  if (envType === "production" || envType === "prod") return false;
+  if (envType && NON_PROD_ENV_TYPES.has(envType)) return true;
   try {
     const host = new URL(baseUrl).hostname.toLowerCase();
-    return host.startsWith("dev.") || host.includes(".dev.") || host.includes("sandbox") || host.includes("uat") || /(^|[-.])test([-.]|$)/.test(host);
+    return host.startsWith("dev.") || host.includes(".dev.") || host.includes("sandbox") || host.includes("uat") || host.includes("staging") || /(^|[-.])(test|sit)([-.]|$)/.test(host);
   } catch {
     return false;
   }

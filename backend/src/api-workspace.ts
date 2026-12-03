@@ -7,8 +7,7 @@ type Input = Record<string, unknown>;
 
 /**
  * Thin application facade for the managed API Service workflow.
- * Collection, environment, and arbitrary-script actions were intentionally removed:
- * every executable request must come from an Admin-managed service and a backend grant.
+ * HTTP services and value-producing functions share the catalog and per-entry grants.
  */
 export class ApiWorkspace {
   constructor(private readonly db: DatabaseService, private readonly http: typeof fetch = globalThis.fetch) {}
@@ -20,7 +19,7 @@ export class ApiWorkspace {
     if (action === "workspaceGrantState") return store.grantState(input);
     if (action === "workspaceAdminSave") return store.save(input, user);
     if (action === "workspaceAdminDelete") return store.remove(input, user);
-    if (action === "workspaceAdminImport") return store.importPostman(input, user);
+    if (action === "workspaceFunctionRun") return store.executeFunction(input,user);
     if (action === "workspaceExecute") return store.execute(input, user);
     throw workspaceError("Aksi API Workspace tidak dikenal.", 404);
   }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useId } from "react";
+import Button from "./button";
 import ModalBackButton from "./modal-back";
 import UiIcon from "./ui-icon";
 
@@ -27,8 +28,8 @@ export default function ConfirmDialog({ title, subject, message, confirmLabel = 
         </div>
         <div className="modal-body"><p>{message}</p></div>
         <div className="modal-footer">
-          <button type="button" className="secondary-button" disabled={busy} onClick={onCancel}>Batal</button>
-          <button type="button" className="danger-button" disabled={busy} onClick={onConfirm}>{busy ? "Memproses..." : confirmLabel}</button>
+          <Button variant="secondary" disabled={busy} onClick={onCancel}>Batal</Button>
+          <Button variant="danger" busy={busy} onClick={onConfirm}>{confirmLabel}</Button>
         </div>
       </div>
     </div>

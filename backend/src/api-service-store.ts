@@ -1,7 +1,8 @@
+import { normalizeWorkspaceFunction, runWorkspaceFunction, workspaceFunctionView, type WorkspaceFunction } from "./workspace-function";
 import { lookup } from "node:dns/promises";
 import { randomUUID } from "node:crypto";
 import { Logger } from "@nestjs/common";
-import type { DatabaseService, DbSession, QueryRows } from "./database.service";
+import type { DatabaseService, DbSession } from "./database.service";
 import { decrypt, encrypt } from "./security";
 import { normalizeRole, normalizedPrivileges } from "./privileges";
 import { writeAudit } from "./audit-log";
@@ -9,18 +10,25 @@ import { beginWorkspaceCall } from "./active-work";
 import { publicEndpoint, redactExchange, scenarioHttpChecks, validateApiResponse, validationOutcome, workspaceAddressIssue, workspaceError } from "./api-workspace-core";
 import { JSON_DOCUMENT_BYTES } from "./json-limit";
 import {
-  adminServiceView, applyRemoteSnapSignatures, assertServiceSecrets, buildManagedRequest, emptyServiceConfig, normalizeServiceDraft, sealServiceConfig, userServiceView,
-  type StoredConfig, type ServiceDraft,
+  adminServiceView, applyRemoteSnapSignatures, buildManagedRequest, emptyServiceConfig, normalizeServiceDraft, sealServiceConfig, userServiceView,
+  type StoredConfig,
 } from "./api-service";
-import { serviceDraftsFromPostman } from "./api-service-import";
 import { classifyApiTransportError, transportFailureText, type ApiTransportFailure } from "./api-transport-error";
 
 type Actor = { id: string; role: string; privileges?: unknown };
 type Input = Record<string, unknown>;
 type ServiceRow = {
-  id: string; code: string; name: string; method: string; endpoint: string;
-  active: boolean; config: StoredConfig | string; created_at: string; updated_at: string;
+  id: string; entry_type:"service"; name: string; method: string; endpoint: string;
+  config: StoredConfig | string; created_at: string; updated_at: string;
 };
+
+type FunctionRow = Omit<ServiceRow,"entry_type"|"config"|"method"|"endpoint"> & {
+  entry_type:"function"; config:WorkspaceFunction; method:null; endpoint:null;
+};
+type EntryRow = ServiceRow | FunctionRow;
+function functionView(row:FunctionRow, forEditor: boolean){
+  return {id:row.id,name:row.name,entryType:row.entry_type,updatedAt:row.updated_at,functionDefinition:workspaceFunctionView(row.config, forEditor)};
+}
 
 const crypto = { encrypt, decrypt };
 const text = (value: unknown, max: number) => String(value ?? "").trim().slice(0, max);
@@ -29,10 +37,6 @@ function configOf(value: StoredConfig | string): StoredConfig {
   const parsed = typeof value === "string" ? JSON.parse(value) as StoredConfig : value;
   if (!parsed || typeof parsed !== "object") throw workspaceError("Konfigurasi service rusak.");
   return { ...parsed, body: { mode: parsed.body.mode, template: parsed.body.template, editable: true } };
-}
-
-async function insertService(query: QueryRows, draft: ServiceDraft, config: StoredConfig, savedId: string, userId: string, now: string) {
-  await query("INSERT INTO autosnap_api_services (id,code,name,method,endpoint,active,config,created_by,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$9)", [savedId, draft.code, draft.name, draft.method, draft.endpoint, draft.active, JSON.stringify(config), userId, now]);
 }
 
 function jsonPathValue(source: unknown, path: string): unknown {
@@ -47,7 +51,7 @@ function jsonPathValue(source: unknown, path: string): unknown {
 }
 
 function summary(row: ServiceRow) {
-  return { id: row.id, code: row.code, name: row.name, method: row.method, endpoint: row.endpoint, active: row.active, updatedAt: row.updated_at };
+  return { id: row.id, name: row.name, method: row.method, endpoint: row.endpoint, updatedAt: row.updated_at, entryType:row.entry_type };
 }
 
 export async function replaceServiceGrants(db: DbSession, userId: string, serviceIds: unknown, grantedBy: string) {
@@ -79,117 +83,126 @@ export class ApiServiceStore {
   constructor(private readonly db: DatabaseService, private readonly http: typeof fetch = globalThis.fetch) {}
 
   async catalog(user: Actor) {
-    // Assigned inactive services remain visible for documentation and troubleshooting.
-    // execute() still rejects inactive services, so visibility never grants execution.
     const rows = user.role === "admin"
-      ? await this.db.query<ServiceRow>("SELECT * FROM autosnap_api_services ORDER BY active DESC,name")
-      : await this.db.query<ServiceRow>("SELECT s.* FROM autosnap_api_services s WHERE EXISTS (SELECT 1 FROM autosnap_api_service_grants g WHERE g.service_id=s.id AND g.user_id=$1) OR EXISTS (SELECT 1 FROM autosnap_role_services rs JOIN autosnap_users u ON u.role=rs.role_id WHERE rs.service_id=s.id AND u.id=$1) ORDER BY s.active DESC,s.name", [user.id]);
-    return { services: rows.map(row => ({ ...summary(row), ...userServiceView(configOf(row.config)) })) };
+      ? await this.db.query<EntryRow>("SELECT * FROM autosnap_api_services ORDER BY name,id")
+      : await this.db.query<EntryRow>("SELECT s.* FROM autosnap_api_services s WHERE EXISTS (SELECT 1 FROM autosnap_api_service_grants g WHERE g.service_id=s.id AND g.user_id=$1) OR EXISTS (SELECT 1 FROM autosnap_role_services rs JOIN autosnap_users u ON u.role=rs.role_id WHERE rs.service_id=s.id AND u.id=$1) ORDER BY s.name,s.id", [user.id]);
+    return { functions:rows.filter(row=>row.entry_type==="function").map(row => functionView(row, false)), services: rows.filter(row=>row.entry_type==="service").map(row => ({ ...summary(row), ...userServiceView(configOf(row.config)) })) };
   }
 
-  private async servicePage<R extends object>(input: Input, columns: "*" | "id,name,method,active") {
+  private async servicePage<R extends object>(input: Input, columns: "*" | "id,name,method,entry_type") {
     const search = text(input.search, 80);
-    const status = text(input.status, 10);
+    const rawKind = text(input.entryType, 20);
+    const kind = rawKind === "service" || rawKind === "function" ? rawKind : "";
     const pageSize = Math.min(100, Math.max(1, Math.floor(Number(input.pageSize) || 20)));
     const requested = Math.max(1, Math.floor(Number(input.page) || 1));
-    const where = "WHERE strpos(lower(concat_ws(' ',name,code,method,endpoint)),lower($1)) > 0 AND ($2::text = '' OR active = ($2 = 'active'))";
-    const args = [search, status === "active" || status === "inactive" ? status : ""];
+    const where = kind
+      ? "WHERE strpos(lower(concat_ws(' ',name,entry_type,method,endpoint)),lower($1)) > 0 AND entry_type = $2"
+      : "WHERE strpos(lower(concat_ws(' ',name,entry_type,method,endpoint)),lower($1)) > 0";
+    const args: unknown[] = kind ? [search, kind] : [search];
+    const limitParam = `$${args.length + 1}`;
+    const offsetParam = `$${args.length + 2}`;
     return this.db.transaction(async query => {
       await query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
       const [count] = await query<{total:number}>("SELECT count(*)::int AS total FROM autosnap_api_services "+where,args);
       const total = count.total;
       const page = Math.min(requested, Math.max(1, Math.ceil(total / pageSize)));
-      const rows = await query<R>("SELECT "+columns+" FROM autosnap_api_services "+where+" ORDER BY name,id LIMIT $3 OFFSET $4", [...args,pageSize,(page-1)*pageSize]);
+      const rows = await query<R>("SELECT "+columns+" FROM autosnap_api_services "+where+` ORDER BY name,id LIMIT ${limitParam} OFFSET ${offsetParam}`, [...args,pageSize,(page-1)*pageSize]);
       return { rows,total,page,pageSize };
     });
   }
 
   async adminList(input: Input) {
-    const {rows,...pagination} = await this.servicePage<ServiceRow>(input,"*");
-    return {...pagination,services:rows.map(row=>({...summary(row),config:adminServiceView(configOf(row.config))}))};
+    const {rows,...pagination} = await this.servicePage<EntryRow>(input,"*");
+    return {...pagination,services:rows.map(row=>row.entry_type==="function"?functionView(row, true):({...summary(row),config:adminServiceView(configOf(row.config))}))};
   }
 
   async grantState(input: Input) {
-    type Option = Pick<ServiceRow,"id"|"name"|"method"|"active">;
-    const {rows:services,...pagination} = await this.servicePage<Option>(input,"id,name,method,active");
+    type Option = Pick<EntryRow,"id"|"name"|"method"|"entry_type">;
+    const {rows:services,...pagination} = await this.servicePage<Option>(input,"id,name,method,entry_type");
     const userId = text(input.userId,80);
     const grants = userId ? await this.db.query<{service_id:string}>("SELECT service_id FROM autosnap_api_service_grants WHERE user_id=$1",[userId]) : [];
     const grantedIds = grants.map(item=>item.service_id);
     const ids = Array.isArray(input.selectedIds) ? input.selectedIds.slice(0,200).map(String) : grantedIds;
-    const selectedServices = ids.length ? await this.db.query<Option>("SELECT id,name,method,active FROM autosnap_api_services WHERE id=ANY($1::text[]) ORDER BY name,id",[ids]) : [];
+    const selectedServices = ids.length ? await this.db.query<Option>("SELECT id,name,method,entry_type FROM autosnap_api_services WHERE id=ANY($1::text[]) ORDER BY name,id",[ids]) : [];
     return {...pagination,services,grantedIds,selectedServices};
   }
 
   async save(input: Input, user: Actor) {
     const id = text(input.id, 80);
-    const existing = id ? await this.db.one<ServiceRow>("SELECT * FROM autosnap_api_services WHERE id=$1", [id]) : null;
+    const existing = id ? await this.db.one<EntryRow>("SELECT * FROM autosnap_api_services WHERE id=$1", [id]) : null;
     if (id && !existing) throw workspaceError("API Service tidak ditemukan.", 404);
     if (existing && input.expectedVersion !== existing.updated_at) {
       throw workspaceError("Versi service sudah berubah atau belum dimuat. Muat ulang sebelum menyimpan.", 409);
     }
-    const draft = normalizeServiceDraft(input, existing ? configOf(existing.config) : emptyServiceConfig());
-    const config = sealServiceConfig(draft.config, input, crypto);
-    if (draft.active) assertServiceSecrets(config);
-    const now = new Date(Math.max(Date.now(), existing ? Date.parse(existing.updated_at) + 1 : 0)).toISOString();
-    const savedId = existing?.id ?? randomUUID();
-    try {
-      if (existing) {
-        const updated = await this.db.query("UPDATE autosnap_api_services SET code=$1,name=$2,method=$3,endpoint=$4,active=$5,config=$6::jsonb,updated_at=$7 WHERE id=$8 AND updated_at=$9 RETURNING id", [draft.code, draft.name, draft.method, draft.endpoint, draft.active, JSON.stringify(config), now, savedId, existing.updated_at]);
-        if (!updated.length) throw workspaceError("Service telah diubah. Tutup editor dan muat ulang sebelum menyimpan.", 409);
-      } else {
-        await insertService(this.db.query.bind(this.db), draft, config, savedId, user.id, now);
-      }
-    } catch (error) {
-      if (error && typeof error === "object" && "code" in error && (error as { code?: string }).code === "23505") throw workspaceError("Kode service sudah digunakan.", 409);
-      throw error;
+    const kind = input.entryType ?? "service";
+    if ((kind !== "service" && kind !== "function") || (existing && existing.entry_type !== kind)) throw workspaceError("Tipe entri tidak sesuai.");
+    if (kind === "service" && input.functionDefinition !== undefined) throw workspaceError("Definisi Function hanya berlaku untuk entri Function.");
+    if (kind === "function" && (input.method !== undefined || input.endpoint !== undefined || input.config !== undefined)) {
+      throw workspaceError("Method, endpoint, dan konfigurasi HTTP hanya berlaku untuk entri Service.");
     }
-    await writeAudit(this.db, user.id, existing ? "api_service_update" : "api_service_create", "api_service", savedId, { code: draft.code, active: draft.active });
-    return { ok: true, id: savedId, updatedAt: now };
-  }
-
-  async importPostman(input: Input, user: Actor) {
-    const document = String(input.document ?? "");
-    if (!document.trim()) throw workspaceError("Pilih file Postman JSON terlebih dahulu.");
-    const imported = serviceDraftsFromPostman(document, text(input.baseUrl, 2000));
-    const names = await this.db.transaction(async query => {
-      const rows = await query<{ code: string }>("SELECT code FROM autosnap_api_services");
-      const used = new Set(rows.map(row => row.code.toLowerCase()));
-      const added: string[] = [];
-      const now = new Date().toISOString();
-      for (const source of imported.drafts) {
-        let code = source.code;
-        for (let attempt = 2; used.has(code.toLowerCase()); attempt += 1) code = `${source.code}-${attempt}`;
-        used.add(code.toLowerCase());
-        const draft = normalizeServiceDraft({ ...source, code });
-        const config = sealServiceConfig(draft.config, source, crypto);
-        if (draft.active) assertServiceSecrets(config);
-        const id = randomUUID();
-        await insertService(query, draft, config, id, user.id, now);
-        await writeAudit({ query }, user.id, "api_service_create", "api_service", id, { code, active: draft.active });
-        added.push(draft.name);
+    const now = new Date(Math.max(Date.now(), existing ? Date.parse(existing.updated_at) + 1 : 0)).toISOString();
+    const savedId=existing?.id ?? randomUUID();
+    const name=text(input.name,120);
+    if(!name)throw workspaceError("Nama wajib diisi.");
+    let method:string|null=null, endpoint:string|null=null;
+    let config:StoredConfig|WorkspaceFunction;
+    if(kind==="function"){
+      config=normalizeWorkspaceFunction(input.functionDefinition, existing?.entry_type === "function" ? existing.config : undefined);
+    }else{
+      const draft=normalizeServiceDraft(input,existing?.entry_type==="service"?configOf(existing.config):emptyServiceConfig());
+      method=draft.method;
+      endpoint=draft.endpoint;
+      config=sealServiceConfig(draft.config,input,crypto);
+    }
+    await this.db.transaction(async query => {
+      if (existing) {
+        const updated = await query(
+          "UPDATE autosnap_api_services SET name=$1,method=$2,endpoint=$3,config=$4::jsonb,updated_at=$5 WHERE id=$6 AND updated_at=$7 RETURNING id",
+          [name, method, endpoint, JSON.stringify(config), now, savedId, existing.updated_at],
+        );
+        if (!updated.length) throw workspaceError("Entri telah diubah. Muat ulang sebelum menyimpan.", 409);
+      } else {
+        await query(
+          "INSERT INTO autosnap_api_services (id,name,entry_type,method,endpoint,config,created_by,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$8)",
+          [savedId, name, kind, method, endpoint, JSON.stringify(config), user.id, now],
+        );
       }
-      await writeAudit({ query }, user.id, "api_service_import", "api_service", "postman", { count: added.length, source: imported.name });
-      return added;
+      await writeAudit({ query }, user.id, existing ? "api_service_update" : "api_service_create", "api_service", savedId, { entryType: kind });
     });
-    return { ok: true, imported: names.length, names, warnings: imported.warnings };
+    return { ok: true, id: savedId, updatedAt: now };
   }
 
   async remove(input: Input, user: Actor) {
     const id = text(input.id, 80);
-    const existing = await this.db.one("SELECT id FROM autosnap_api_services WHERE id=$1", [id]);
-    if (!existing) throw workspaceError("API Service tidak ditemukan.", 404);
-    await this.db.query("DELETE FROM autosnap_api_services WHERE id=$1", [id]);
-    await writeAudit(this.db, user.id, "api_service_delete", "api_service", id, {});
+    await this.db.transaction(async query => {
+      const deleted = await query("DELETE FROM autosnap_api_services WHERE id=$1 RETURNING id", [id]);
+      if (!deleted.length) throw workspaceError("Entri Workspace tidak ditemukan.", 404);
+      await writeAudit({ query }, user.id, "api_service_delete", "api_service", id, {});
+    });
     return { ok: true };
   }
 
-  async execute(input: Input, user: Actor) {
-    const serviceId = text(input.serviceId, 80);
+  private async accessibleEntry(serviceId:string,user:Actor) {
     const row = user.role === "admin"
-      ? await this.db.one<ServiceRow>("SELECT * FROM autosnap_api_services WHERE id=$1", [serviceId])
-      : await this.db.one<ServiceRow>("SELECT s.* FROM autosnap_api_services s WHERE s.id=$1 AND (EXISTS (SELECT 1 FROM autosnap_api_service_grants g WHERE g.service_id=s.id AND g.user_id=$2) OR EXISTS (SELECT 1 FROM autosnap_role_services rs JOIN autosnap_users u ON u.role=rs.role_id WHERE rs.service_id=s.id AND u.id=$2))", [serviceId, user.id]);
+      ? await this.db.one<EntryRow>("SELECT * FROM autosnap_api_services WHERE id=$1", [serviceId])
+      : await this.db.one<EntryRow>("SELECT s.* FROM autosnap_api_services s WHERE s.id=$1 AND (EXISTS (SELECT 1 FROM autosnap_api_service_grants g WHERE g.service_id=s.id AND g.user_id=$2) OR EXISTS (SELECT 1 FROM autosnap_role_services rs JOIN autosnap_users u ON u.role=rs.role_id WHERE rs.service_id=s.id AND u.id=$2))", [serviceId, user.id]);
     if (!row) throw workspaceError("Anda tidak memiliki akses ke API Service ini.", 403);
-    if (!row.active) throw workspaceError("API Service tidak aktif.", 403);
+    return row;
+  }
+
+  async executeFunction(input:Input,user:Actor){
+    const row=await this.accessibleEntry(text(input.functionId,80),user);
+    if(row.entry_type!=="function")throw workspaceError("Pilih Function dari katalog.");
+    if (input.expectedVersion !== undefined && input.expectedVersion !== row.updated_at) throw workspaceError("Function telah berubah. Muat ulang katalog sebelum menjalankannya.", 409);
+    const result=await runWorkspaceFunction(row.config,input.values);
+    await writeAudit(this.db,user.id,"workspace_function_execute","api_service",row.id,{});
+    return result;
+  }
+
+  async execute(input:Input,user:Actor){
+    const serviceId=text(input.serviceId,80);
+    const row=await this.accessibleEntry(serviceId,user);
+    if(row.entry_type!=="service")throw workspaceError("Pilih service HTTP dari katalog.");
     const config = configOf(row.config);
     const profile = null;
     const endpointSource = row.endpoint;
@@ -199,7 +212,7 @@ export class ApiServiceStore {
     if ((scenarios.length || scenarioId) && !scenario) throw workspaceError("Pilih skenario yang tersedia untuk service ini.");
     const expectedHttpStatus = scenario?.httpStatus ?? config.response.expectedHttpStatus;
     const expectedResponseCode = scenario ? scenario.code || null : config.response.expectedResponseCode;
-    const built = buildManagedRequest(endpointSource, row.method, config, { headers: input.headers, headerOverrides: input.headerOverrides, disabledHeaderIds: input.disabledHeaderIds, params: input.params, body: input.body, scenario: scenario ?? null, profile }, crypto);
+    const built = buildManagedRequest(endpointSource, row.method, config, { headers: input.headers, headerOverrides: input.headerOverrides, params: input.params, body: input.body, scenario: scenario ?? null, profile }, crypto);
 
     let resolved: { address: string }[] = [];
     const endpoint = publicEndpoint(built.url);
@@ -277,7 +290,6 @@ export class ApiServiceStore {
       historyId,
       userId: user.id,
       serviceId: row.id,
-      serviceCode: row.code,
       host: built.url.host,
       resolvedAddresses: resolved.map(item => item.address),
       durationMs,
@@ -364,13 +376,12 @@ export class ApiServiceStore {
     const requestJson = {
       mode: "api_workspace",
       operator: { id: user.id, name: account?.name ?? "", username: account?.username ?? "", role: normalizeRole(account?.role ?? user.role) ?? "petugas" },
-      context: { service: row.name, serviceId: row.id, serviceCode: row.code, endpoint, method: row.method, validation: outcome, ...(scenario && { scenario: { id: scenario.id, name: scenario.name, httpStatus: scenario.httpStatus, description: scenario.description, code: scenario.code, message: scenario.message, kind: scenario.kind }, testType: scenario.kind, scenarioName: scenario.name }) },
+      context: { service: row.name, serviceId: row.id, endpoint, method: row.method, validation: outcome, ...(scenario && { scenario: { id: scenario.id, name: scenario.name, httpStatus: scenario.httpStatus, description: scenario.description, code: scenario.code, message: scenario.message, kind: scenario.kind }, testType: scenario.kind, scenarioName: scenario.name }) },
       checks: redactExchange(checks, built.sensitiveValues), request: storedRequest,
     };
     const responseJson = { headers: storedHeaders, body: storedBody, error: transportError ?? "", transport: transportFailure };
     await this.db.transaction(async query => {
       await query("UPDATE autosnap_runs SET status=$2,http_status=$3,response_code=$4,expected_code=$5,duration_ms=$6,request_json=$7::jsonb,response_json=$8::jsonb,notes=$9 WHERE id=$1", [historyId, sharedStatus, httpStatus, responseCode, expectedResponseCode, durationMs, JSON.stringify(requestJson), JSON.stringify(responseJson), row.method + " " + row.name]);
-      await query("INSERT INTO autosnap_api_request_history (id,owner_id,run_id,api_name,method,endpoint,http_status,duration_ms,response_bytes,validation_status,error_message,request_redacted,response_redacted,created_at) VALUES ($1,$2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13)", [historyId, user.id, row.name, row.method, endpoint.slice(0, 500), httpStatus, durationMs, responseBytes, outcome, (transportError ?? "").slice(0, 500), JSON.stringify(storedRequest), JSON.stringify(responseJson), createdAt]);
     });
     await writeAudit(this.db, user.id, "workspace_execute", "api_service", row.id, { method: row.method, endpoint, httpStatus, outcome, transportCode: transportFailure?.code ?? null });
     const rawAllowed = normalizedPrivileges(user.privileges, user.role).includes("workspace_sensitive_response");

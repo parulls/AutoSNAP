@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseService, RecordRow } from "./database.service";
 import { object, validateHeaderProfile } from "./balance";
+import { DEFAULT_SNAP_CHANNEL_ID } from "./header-profile";
 import { encrypt } from "./security";
 
 const fail=(error:string,status=400):never=>{throw {error,status};};
@@ -46,7 +47,7 @@ export async function saveConnection(db:DatabaseService,input:Record<string,unkn
     const client={...(baseClient?.data??{})};
     for(const field of ["clientId","channelId","deviceId","origin","ipAddress","latitude","longitude"])if(field in incomingClient)client[field]=text(incomingClient[field]);
     if(environment.mode==="portal")delete client.publicKey;
-    client.channelId=client.channelId||"95221";
+    client.channelId=client.channelId||DEFAULT_SNAP_CHANNEL_ID;
     if(client.clientId&&!/^[A-Za-z0-9._-]{1,36}$/.test(text(client.clientId)))fail("Client ID maksimal 36 karakter tanpa spasi.");
     if("partnerIdSource" in incomingClient)client.partnerIdSource=text(incomingClient.partnerIdSource);
     client.partnerIdSource=client.partnerIdSource||"client_id";

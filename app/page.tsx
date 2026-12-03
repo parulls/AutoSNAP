@@ -11,6 +11,7 @@ import UserManagement from "./user-management";
 import ApiWorkspacePanel from "./api-workspace";
 import type { State } from "./model";
 import UiIcon from "./ui-icon";
+import Button from "./button";
 import Dashboard from "./dashboard";
 import { can } from "./privileges";
 import ModalBackButton from "./modal-back";
@@ -66,7 +67,7 @@ export default function Home(){
     }
   }
   if(loading)return <div className="auth-screen"><span className="loading-spinner" role="status" aria-label="Memuat AutoSNAP"/></div>;
-  if(!state.user&&bootError)return <div className="auth-screen"><div className="card boot-card"><h1>AutoSNAP belum dapat dimuat</h1><p>{bootError}</p><button type="button" className="primary-button" onClick={()=>{setBootError("");setLoading(true);setBootAttempt(value=>value+1);}}>Coba lagi</button></div></div>;
+  if(!state.user&&bootError)return <div className="auth-screen"><div className="card boot-card"><h1>AutoSNAP belum dapat dimuat</h1><p>{bootError}</p><Button onClick={()=>{setBootError("");setLoading(true);setBootAttempt(value=>value+1);}}>Coba lagi</Button></div></div>;
   if(!state.user)return <>{error&&<div className="form-error" role="alert">{error}</div>}<AuthScreen key={state.setupRequired?"setup":"login"} state={state} api={api} reload={reload}/></>;
   const moduleOf:Record<Page,"dashboard"|"dev_site"|"client_simulator"|"master_data"|"user_management"|"api_workspace">={Dashboard:"dashboard","Dev Site Client":"dev_site","Client Simulator":"client_simulator","Master Data":"master_data","User Management":"user_management","API Workspace":"api_workspace"};
   const allowedPages=pages.filter(entry=>can(state.user,moduleOf[entry.label]));
@@ -102,8 +103,8 @@ export default function Home(){
         </div>
         <div className="modal-body"><p>Sesi Anda akan diakhiri. Pengujian Dev Site, Client Simulator, dan API Workspace yang masih berjalan untuk akun ini dihentikan. Request yang sudah terkirim tidak dapat ditarik kembali.</p></div>
         <div className="modal-footer">
-          <button type="button" className="secondary-button" disabled={loggingOut} onClick={()=>setLogoutOpen(false)}>Batal</button>
-          <button type="button" className="danger-button" disabled={loggingOut} onClick={()=>void confirmLogout()}>{loggingOut?"Keluar…":"Keluar"}</button>
+          <Button variant="secondary" disabled={loggingOut} onClick={()=>setLogoutOpen(false)}>Batal</Button>
+          <Button variant="danger" busy={loggingOut} onClick={()=>void confirmLogout()}>Keluar</Button>
         </div>
       </div>
     </div>}

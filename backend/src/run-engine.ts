@@ -3,7 +3,7 @@ import { request as playwrightRequest, type APIRequestContext, type Page } from 
 import { decrypt, hmacSignature, redact, rsaSignature, sha256 } from "./security";
 import type { RecordRow } from "./database.service";
 import type { HitOutcome } from "./aspi-types";
-import { profileField } from "./header-profile";
+import { DEFAULT_SNAP_CHANNEL_ID, profileField } from "./header-profile";
 
 /** Ephemeral browser ownership handoff, never copied into persisted request_json. */
 export type AspiEvidenceSession = {page:Page;release:()=>Promise<void>;beat?:()=>Promise<unknown>|undefined|void};
@@ -15,7 +15,7 @@ export type HitResult={
   activityBaseline?:string[];
   evidenceSession?:AspiEvidenceSession;
 };
-export type HitInput={baseUrl:string;path:string;method:string;body:Record<string,unknown>;client:RecordRow;user:RecordRow|null;scenarioId:string|null;externalId:string;extraHeaders:Record<string,string>;authFlow:string;useCase?:string;tokenPath?:string;rsaEncoding?:string;hmacEncoding?:string;negativeAccessToken?:boolean;signal?:AbortSignal};
+export type HitInput={baseUrl:string;path:string;method:string;body:Record<string,unknown>;client:RecordRow;user:RecordRow|null;scenarioId:string|null;externalId:string;extraHeaders:Record<string,string>;authFlow:string;useCase?:string;tokenPath?:string;rsaEncoding?:string;hmacEncoding?:string;negativeAccessToken?:boolean;corruptSignature?:boolean;signal?:AbortSignal};
 const value=(row:RecordRow,key:string)=>String(row.data[key]??"");
 export function isoJakarta(){return new Date(Date.now()+7*3600000).toISOString().replace(/\.\d{3}Z$/,"+07:00");}
 export function allowedUrl(base:string,path:string){
@@ -40,7 +40,7 @@ export class RunEngine {
   async hit(input:HitInput):Promise<HitResult>{
     input.signal?.throwIfAborted();
     const {baseUrl,path,method,body,client,user,scenarioId,externalId,extraHeaders,authFlow}=input;
-    const clientId=profileField(client.data,"clientId"),channelId=profileField(client.data,"channelId")||"95221";
+    const clientId=profileField(client.data,"clientId"),channelId=profileField(client.data,"channelId")||DEFAULT_SNAP_CHANNEL_ID;
     const tokenPath=input.tokenPath||"/api/v1.0/access-token/b2b";
     const b2bTokenService=path===tokenPath||path==="/api/v1.0/access-token/b2b";
     const tokenService=b2bTokenService||path==="/api/v1.0/access-token/b2b2c";
@@ -96,7 +96,7 @@ export class RunEngine {
       if(method==="GET"&&body.queryParameter&&typeof body.queryParameter==="object"&&!Array.isArray(body.queryParameter))for(const [key,param] of Object.entries(body.queryParameter))if(param!==null&&param!==undefined)url.searchParams.set(key,String(param));
       const relative=url.pathname+url.search;
       let signature=authFlow==="direct_rsa"?rsaSignature(privateKey,`${method}:${relative}:${sha256(serialized)}:${timestamp}`,rsaEncoding):hmacSignature(decrypt(value(client,"clientSecret")),`${method}:${relative}:${token}:${sha256(serialized)}:${timestamp}`,hmacEncoding);
-      if(scenarioId?.endsWith(".2"))signature="invalid-signature";
+      if(input.corruptSignature===true||scenarioId?.endsWith(".2"))signature="invalid-signature";
       const headers:Record<string,string>={"Content-Type":"application/json","X-TIMESTAMP":timestamp,"X-SIGNATURE":signature,"X-PARTNER-ID":(value(client,"partnerIdSource")||"client_id")==="client_id"?clientId:client.partner_id??"","X-EXTERNAL-ID":externalId,"CHANNEL-ID":channelId,...extraHeaders};
       if(token)headers.Authorization=`Bearer ${token}`;
       if(customerToken)headers["Authorization-Customer"]=`Bearer ${customerToken}`;

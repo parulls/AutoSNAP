@@ -15,7 +15,6 @@ delete process.env.AUTOSNAP_WORKSPACE_ALLOWED_HOSTS;
 delete process.env.AUTOSNAP_WORKSPACE_ALLOW_PRIVATE;
 
 const service = require(join(root, "backend", "dist", "api-service.js"));
-const { serviceDraftsFromPostman } = require(join(root, "backend", "dist", "api-service-import.js"));
 const { ApiWorkspace } = require(join(root, "backend", "dist", "api-workspace.js"));
 const { DatabaseService } = require(join(root, "backend", "dist", "database.service.js"));
 const { encrypt } = require(join(root, "backend", "dist", "security.js"));
@@ -44,7 +43,7 @@ test("managed request overrides declared headers and sends the edited body", () 
     method: "POST",
     endpoint: "http://127.0.0.1:9/balance/{accountNo}",
     config: {
-      headers: [{ name: "X-PARTNER-ID", value: "partner-fixed", required: true, editable: false }],
+      headers: [{ name: "X-PARTNER-ID", value: "partner-fixed", required: true, editable: false }, { name: "X-TIMESTAMP", required: true }],
       parameters: [{ name: "accountNo", in: "path", dataType: "string", required: true, editable: true }],
       body: { mode: "json", template: "{\"accountNo\":\"1\",\"channel\":\"web\"}", editable: true, requiredFields: ["accountNo"], readOnlyFields: ["channel"] },
       scripts: [{ fn: "timestamp", header: "X-TIMESTAMP" }],
@@ -52,8 +51,13 @@ test("managed request overrides declared headers and sends the edited body", () 
     },
   });
   const sealed = service.sealServiceConfig(draft.config, { config: {} }, crypto);
+  assert.throws(() => service.buildManagedRequest(draft.endpoint, draft.method, sealed, {
+    headers: { "x-partner-id": "test-partner" },
+    params: { accountNo: "123" },
+    body: "{\"accountNo\":\"123\",\"channel\":\"changed\"}",
+  }, crypto), error => /Header wajib \(X-TIMESTAMP\)/.test(error.error));
   const built = service.buildManagedRequest(draft.endpoint, draft.method, sealed, {
-    headers: { "x-partner-id": "test-partner", "Host": "other.example", "X-Unknown": "no" },
+    headers: { "x-partner-id": "test-partner", "x-timestamp": "2026-12-02T16:00:00+07:00", "Host": "other.example", "X-Unknown": "no" },
     params: { accountNo: "123" },
     body: "{\"accountNo\":\"123\",\"channel\":\"changed\"}",
   }, crypto);
@@ -62,12 +66,12 @@ test("managed request overrides declared headers and sends the edited body", () 
   assert.equal(built.headers.get("x-partner-id"), "test-partner");
   assert.equal(built.headers.get("host"), null);
   assert.equal(built.headers.get("X-Unknown"), null);
-  assert.equal(service.buildManagedRequest(draft.endpoint, draft.method, sealed, { params: { accountNo: "123" }, headers: { "X-PARTNER-ID": "" } }, crypto).headers.get("x-partner-id"), "partner-fixed");
-  assert.throws(() => service.buildManagedRequest(draft.endpoint, draft.method, sealed, { headers: { "x-partner-id": "x\r\ny" } }, crypto), error => /header/.test(error.error));
-  assert.match(built.headers.get("x-timestamp"), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+07:00$/);
+  assert.equal(service.buildManagedRequest(draft.endpoint, draft.method, sealed, { params: { accountNo: "123" }, headers: { "X-PARTNER-ID": "", "X-TIMESTAMP": "2026-12-02T16:00:00+07:00" } }, crypto).headers.get("x-partner-id"), "partner-fixed");
+  assert.throws(() => service.buildManagedRequest(draft.endpoint, draft.method, sealed, { headers: { "x-partner-id": "x\r\ny", "x-timestamp": "2026-12-02T16:00:00+07:00" } }, crypto), error => /header/.test(error.error));
+  assert.equal(built.headers.get("x-timestamp"), "2026-12-02T16:00:00+07:00");
   assert.equal(JSON.parse(built.body).channel, "changed");
   assert.equal(JSON.parse(built.body).accountNo, "123");
-  assert.throws(() => service.buildManagedRequest(draft.endpoint, draft.method, sealed, { params: {} }, crypto), (error) => /accountNo/.test(error.error));
+  assert.throws(() => service.buildManagedRequest(draft.endpoint, draft.method, sealed, { params: {}, headers: { "x-timestamp": "2026-12-02T16:00:00+07:00" } }, crypto), (error) => /accountNo/.test(error.error));
 });
 
 test("service spec keeps a validated response-code catalog and exposes non-secret schema", () => {
@@ -131,53 +135,38 @@ test("nested body edits are sent, including an emptied required field", () => {
 });
 
 test("Create VA signs the submitted bearer and timestamp and keeps overrides local to the request", () => {
-  const collection = {
-    info: { name: "SNAP Test", schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
-    event: [{ listen: "prerequest", script: { exec: ["const xTimestamp = momentJs(dateNow).add(2, 'minutes')"] } }],
-    variable: [
-      { key: "base_url", value: "https://bank.example/snap/" }, { key: "clientId", value: "client-1" }, { key: "deviceId", value: "device-1" },
-      { key: "channelId", value: "0001" }, { key: "prefixVa", value: "9296" }, { key: "clientIdGov", value: "51" },
-      { key: "prefixReal", value: "9296" }, { key: "clientSecret", value: "secret-value", type: "secret" }, { key: "b2bToken", value: "", type: "secret" },
-      { key: "externalId", value: "" },
-    ],
-    item: [{ name: "Create VA", event: [{ listen: "prerequest", script: { exec: [
-      "const endPointUrl = '/api/v1.0.0/transfer-va/create-vagov'",
-      "requestBody.partnerServiceId = prefixVa;",
-      "requestBody.additionalInfo.clientid = clientIdGov;",
-      "requestBody.additionalInfo.prefix_real = prefixReal;",
-      "getXSignatureService()",
-    ] } }], request: {
-      method: "POST", url: "{{base_url}}{{endPointUrl}}",
-      header: [
-        { key: "X-TIMESTAMP", value: "{{xTimestamp}}" }, { key: "X-PARTNER-ID", value: "{{clientId}}" }, { key: "X-DEVICE-ID", value: "{{deviceId}}" },
-        { key: "X-SIGNATURE", value: "{{xSignatureService}}" }, { key: "CHANNEL-ID", value: "{{channelId}}" }, { key: "X-EXTERNAL-ID", value: "{{externalId}}" },
-        { key: "Authorization", value: "Bearer {{b2bToken}}" },
+  const raw = {
+    name: "Create VA",
+    method: "POST",
+    endpoint: "https://bank.example/snap/api/v1.0.0/transfer-va/create-vagov",
+    config: {
+      headers: [
+        { name: "X-TIMESTAMP", value: "", required: true },
+        { name: "X-PARTNER-ID", value: "client-1" },
+        { name: "X-DEVICE-ID", value: "device-1" },
+        { name: "X-SIGNATURE", value: "" },
+        { name: "CHANNEL-ID", value: "0001" },
+        { name: "X-EXTERNAL-ID", value: "" },
+        { name: "Authorization", value: "", sensitive: true },
       ],
-      body: { mode: "raw", raw: JSON.stringify({ partnerServiceId: "replaced_in_prescript", virtualAccountName: "Example", additionalInfo: { clientid: "replaced_in_prescript", prefix_real: "replaced_in_prescript", nik: "123" } }), options: { raw: { language: "json" } } },
-    } }],
+      auth: { type: "bearer", token: "obsolete" },
+      body: { mode: "json", template: JSON.stringify({ partnerServiceId: "9296", virtualAccountName: "Example", additionalInfo: { clientid: "51", prefix_real: "9296", nik: "123" } }) },
+      scripts: [
+        { fn: "external_id", header: "X-EXTERNAL-ID" },
+        { fn: "snap_service", header: "X-SIGNATURE", secret: "secret-value", basePath: "/snap" },
+      ],
+    },
   };
-  const result = serviceDraftsFromPostman(JSON.stringify(collection));
-  assert.equal(result.drafts.length, 1);
-  const draft = result.drafts[0];
-  assert.equal(draft.endpoint, "https://bank.example/snap/api/v1.0.0/transfer-va/create-vagov");
-  assert.equal(draft.active, true);
-  collection.variable.find(v => v.key === "b2bToken").value = "token-from-collection";
-  assert.doesNotMatch(JSON.stringify(serviceDraftsFromPostman(JSON.stringify(collection)).drafts), /token-from-collection/);
-  assert.deepEqual(Object.keys(draft.config.body).sort(), ["editable", "mode", "template"]);
-  assert.match(draft.config.preRequest, /endPointUrl/);
-  assert.match(draft.config.preRequest, /getXSignatureService\(\)/);
-  assert.deepEqual(draft.config.scripts.map(item => item.fn), ["timestamp", "external_id", "snap_service"]);
-  assert.equal(draft.config.scripts[0].payload, "120");
-  assert.equal(draft.config.scripts[2].secret, "secret-value");
-  draft.config.auth.token = "obsolete";
+  const draft = service.normalizeServiceDraft(raw);
   const codec = require(join(root, "backend", "dist", "security.js"));
-  const config = service.sealServiceConfig(service.normalizeServiceDraft(draft).config, draft, codec);
+  const config = service.sealServiceConfig(draft.config, raw, codec);
   assert.equal(config.auth.tokenSealed, "");
   service.assertServiceSecrets(config);
   config.auth.tokenSealed = codec.encrypt("legacy-token");
   const before = JSON.stringify(config);
+  assert.throws(() => service.buildManagedRequest(draft.endpoint, draft.method, config, { headers: { authorization: "valid-token" } }, codec), error => /X-TIMESTAMP/.test(error.error));
   for (const authorization of ["", "Bearer", "Basic wrong-scheme"]) {
-    assert.throws(() => service.buildManagedRequest(draft.endpoint, draft.method, config, { headers: { authorization } }, codec), error => /access token/.test(error.error));
+    assert.throws(() => service.buildManagedRequest(draft.endpoint, draft.method, config, { headers: { authorization, "X-TIMESTAMP": "2026-12-01T10:30:00+07:00" } }, codec), error => /access token/.test(error.error));
   }
   const fields = service.userServiceView(config).headers;
   assert.equal(fields.find(h => h.name === "Authorization").hasDefault, false);
@@ -194,32 +183,31 @@ test("Create VA signs the submitted bearer and timestamp and keeps overrides loc
   }
   const pasted = service.buildManagedRequest(draft.endpoint, draft.method, config, { headers: { authorization: '{"responseCode":"2007300","accessToken":"from-json"}', "x-timestamp": stamp } }, codec);
   assert.equal(pasted.headers.get("Authorization"), "Bearer from-json");
-  const manual = service.buildManagedRequest(draft.endpoint, draft.method, config, { headers: { authorization: "manual-token", "x-signature": "fixture-signature" } }, codec);
+  const manual = service.buildManagedRequest(draft.endpoint, draft.method, config, { headers: { authorization: "manual-token", "x-signature": "fixture-signature", "x-timestamp": stamp } }, codec);
   assert.equal(manual.headers.get("X-SIGNATURE"), "fixture-signature");
   assert.equal(JSON.stringify(config), before);
 });
 
-test("Postman collection binding, escaped PEM and legacy single-line keys produce a verifiable RSA signature", () => {
+test("escaped PEM and legacy single-line keys produce a verifiable RSA signature", () => {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const pem = privateKey.export({ type: "pkcs8", format: "pem" });
-  const source = JSON.stringify({
-    variable: [{ key: "base-url", value: "https://example.test" }, { key: "qa.signer", value: "old" }],
-    item: [{ name: "Token", event: [{ listen: "prerequest", script: { exec: [
-      'const privateKeyPem = pm.collectionVariables.get("qa.signer");', "getXSignatureAccessToken()",
-    ] } }], request: { method: "POST", url: "{{base-url}}/token", header: [
-      { key: "X-CLIENT-KEY", value: "client" }, { key: "X-TIMESTAMP", value: "{{stamp}}" }, { key: "X-SIGNATURE", value: "{{sig}}" },
-    ] } }],
-  });
+  const codec = require(join(root, "backend", "dist", "security.js"));
   for (const value of [pem, pem.replaceAll("\n", "\\n"), pem.replaceAll("\n", "")]) {
-    const collection = JSON.parse(source);
-    collection.variable[1] = { key: "qa.signer", value, type: "secret" };
-    const [raw] = serviceDraftsFromPostman(JSON.stringify(collection)).drafts;
+    const raw = {
+      name: "Token",
+      method: "POST",
+      endpoint: "https://example.test/token",
+      config: {
+        headers: [{ name: "X-CLIENT-KEY", value: "client" }, { name: "X-TIMESTAMP", value: "", required: true }, { name: "X-SIGNATURE", value: "" }],
+        scripts: [{ fn: "snap_access_token", header: "X-SIGNATURE", secret: value }],
+      },
+    };
     const draft = service.normalizeServiceDraft(raw);
-    const codec = require(join(root, "backend", "dist", "security.js"));
     const config = service.sealServiceConfig(draft.config, raw, codec);
-    assert.equal(draft.active, true);
+    assert.equal(Object.hasOwn(draft, "active"), false);
     assert.doesNotMatch(JSON.stringify(service.adminServiceView(config)), /BEGIN PRIVATE KEY/);
-    const req = service.buildManagedRequest(draft.endpoint, draft.method, config, {}, codec);
+    assert.throws(() => service.buildManagedRequest(draft.endpoint, draft.method, config, {}, codec), error => /X-TIMESTAMP/.test(error.error));
+    const req = service.buildManagedRequest(draft.endpoint, draft.method, config, { headers: { "X-TIMESTAMP": "2026-12-02T16:00:00+07:00" } }, codec);
     assert.equal(verify("RSA-SHA256", Buffer.from("client|" + req.headers.get("x-timestamp")), publicKey, Buffer.from(req.headers.get("x-signature"), "base64")), true);
   }
 });
@@ -247,12 +235,6 @@ test("assigned services stay visible for documentation while execution remains d
     };
     let expectedKey = "secret-token";
     const workspace = new ApiWorkspace(db, http);
-    const importDocument = JSON.stringify({ info: { name: "Broken key" }, variable: [{ key: "privateKeyPem", value: "incomplete" }], item: [
-      { name: "First service", request: { url: "https://example.test/first" } },
-      { name: "Token", event: [{ listen: "prerequest", script: { exec: ["getXSignatureAccessToken()"] } }], request: { method: "POST", url: "https://example.test/token" } },
-    ] });
-    await assert.rejects(() => workspace.run("workspaceAdminImport", { document: importDocument }, admin), error => /Private Key PEM/.test(error.error));
-    assert.equal((await workspace.run("workspaceAdminList", {}, admin)).services.length, 0, "invalid later request rolls back the collection");
     const saved = await workspace.run("workspaceAdminSave", {
       code: "balance", name: "Balance Inquiry", category: "Account", method: "GET", endpoint: "http://127.0.0.1:9/balance", active: true,
       config: { headers: [{ name: "Authorization", value: "Bearer secret-token", sensitive: true, required: true }], response: { expectedHttpStatus: 200, expectedResponseCode: "2000000", requiredFields: ["responseCode"] } },
@@ -302,11 +284,13 @@ test("assigned services stay visible for documentation while execution remains d
       assert.equal(result.validation, "passed");
       assert.equal(result.status, "PASSED");
     }
-    Object.assign(saved, await workspace.run("workspaceAdminSave", { id: saved.id, expectedVersion:saved.updatedAt, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/slow", active: false, config: { headers: [{ name: "Authorization", sensitive: true, required: true }] } }, admin));
-    await assert.rejects(() => workspace.run("workspaceExecute", { serviceId: saved.id }, userA), (error) => /tidak aktif/.test(error.error));
-    const assignedInactive = await workspace.run("workspaceCatalog", {}, userA);
-    assert.equal(assignedInactive.services.length, 1);
-    assert.equal(assignedInactive.services[0].active, false);
+    // Previously disabled rows retain their grants after the status flag is retired.
+    await db.query("UPDATE autosnap_api_services SET active=false WHERE id=$1", [saved.id]);
+    const assigned = await workspace.run("workspaceCatalog", {}, userA);
+    assert.equal(assigned.services[0].id, saved.id);
+    assert.equal(Object.hasOwn(assigned.services[0], "active"), false);
+    assert.equal(Object.hasOwn(assigned.services[0], "code"), false);
+    assert.equal((await workspace.run("workspaceExecute", { serviceId: saved.id, scenarioId: scenario.id }, userA)).httpStatus, 403);
     await replaceServiceGrants(db, userA.id, [], admin.id);
     Object.assign(saved, await workspace.run("workspaceAdminSave", { id: saved.id, expectedVersion:saved.updatedAt, code: "balance", name: "Balance Inquiry", method: "GET", endpoint: "http://127.0.0.1:9/balance", active: true, config: { headers: [{ name: "Authorization", sensitive: true, required: true }] } }, admin));
     await assert.rejects(() => workspace.run("workspaceExecute", { serviceId: saved.id }, userA), (error) => error.status === 403);
@@ -353,7 +337,7 @@ test("Workspace checkpoints survive finalization failure, reject duplicate dispa
     await workspace.run("workspaceAdminSave",{...draft,id:saved.id,expectedVersion:version},actor);
     await assert.rejects(workspace.run("workspaceAdminSave",{...draft,id:saved.id,expectedVersion:version},actor),error=>error.status===409);
     await db.query("INSERT INTO autosnap_api_services (id,code,name,method,endpoint,active,config,created_at,updated_at) SELECT 'row-'||i,'row-'||i,'AAA '||i,'GET','https://example.test',false,'{}'::jsonb,$1,$1 FROM generate_series(1,305) i",[now]);
-    const page=await workspace.run("workspaceAdminList",{search:"Checkpoint",status:"active",pageSize:1},actor);
+    const page=await workspace.run("workspaceAdminList",{search:"Checkpoint",pageSize:1},actor);
     assert.equal(page.total,1);
     assert.equal(page.services[0].id,saved.id);
     const grants=await workspace.run("workspaceGrantState",{pageSize:1,selectedIds:[saved.id]},actor);
@@ -361,8 +345,8 @@ test("Workspace checkpoints survive finalization failure, reject duplicate dispa
     assert.equal(grants.services.length,1);
     assert.equal(grants.selectedServices[0].id,saved.id);
     assert.equal((await workspace.run("workspaceGrantState",{search:"ZZ Checkpoint"},actor)).services[0].id,saved.id);
-    // Reject only the final history write after the local transport has acknowledged the request.
-    await db.query("ALTER TABLE autosnap_api_request_history ADD CONSTRAINT reject_result_fixture CHECK (false)");
+    // Reject only the final history update after the local transport has acknowledged the request.
+    await db.query("ALTER TABLE autosnap_runs ADD CONSTRAINT reject_result_fixture CHECK (status = 'UNCONFIRMED')");
     const input={serviceId:saved.id,executionId};
     await assert.rejects(workspace.run("workspaceExecute",input,actor),error=>error.code==="23514");
     assert.equal((await db.one("SELECT status FROM autosnap_runs WHERE id=$1",[executionId])).status,"UNCONFIRMED");
@@ -458,21 +442,22 @@ test("HIT API asks the bank utility on the same host for the SNAP signature", as
     return Response.json({ signature: calls.length === 1 ? "rsa-from-bank" : "hmac-from-bank" });
   };
   try {
-    const tokenRequest = service.buildManagedRequest(tokenDraft.endpoint, tokenDraft.method, tokenConfig, {}, codec);
+    const manualTimestamp = "2026-12-02T16:00:00+07:00";
+    const tokenRequest = service.buildManagedRequest(tokenDraft.endpoint, tokenDraft.method, tokenConfig, { headers: { "X-TIMESTAMP": manualTimestamp } }, codec);
     assert.equal(tokenRequest.headers.get("X-SIGNATURE"), null);
     await service.applyRemoteSnapSignatures({ ...tokenRequest, method: "POST" }, tokenConfig.scripts, codec);
     assert.equal(tokenRequest.headers.get("X-SIGNATURE"), "rsa-from-bank");
     assert.equal(calls[0].url, "https://bank.example/snapgov/api/v1.0.0/utilities/signature-auth");
     assert.equal(calls[0].headers["X-CLIENT-KEY"], "client-1");
     assert.match(calls[0].headers.Private_Key, /^[A-Za-z0-9+/=]+$/);
-    const vaRequest = service.buildManagedRequest(serviceDraft.endpoint, serviceDraft.method, serviceConfig, { headers: { authorization: "fresh-token" } }, codec);
+    const vaRequest = service.buildManagedRequest(serviceDraft.endpoint, serviceDraft.method, serviceConfig, { headers: { authorization: "fresh-token", "X-TIMESTAMP": manualTimestamp } }, codec);
     await service.applyRemoteSnapSignatures({ ...vaRequest, method: "POST" }, serviceConfig.scripts, codec);
     assert.equal(vaRequest.headers.get("X-SIGNATURE"), "hmac-from-bank");
     assert.equal(calls[1].headers.EndpointUrl, "/api/v1.0.0/transfer-va/create-vagov");
     assert.equal(calls[1].headers.AccessToken, "fresh-token");
     assert.equal(calls[1].headers["X-CLIENT-SECRET"], "client-secret");
     global.fetch = async () => Response.json({ responseCode: "4012701", responseMessage: "Access Token Invalid" }, { status: 401 });
-    const negative = service.buildManagedRequest(serviceDraft.endpoint, serviceDraft.method, serviceConfig, { headers: { authorization: "token-salah" } }, codec);
+    const negative = service.buildManagedRequest(serviceDraft.endpoint, serviceDraft.method, serviceConfig, { headers: { authorization: "token-salah", "X-TIMESTAMP": manualTimestamp } }, codec);
     await service.applyRemoteSnapSignatures({ ...negative, method: "POST" }, serviceConfig.scripts, codec);
     assert.equal(negative.headers.get("Authorization"), "Bearer token-salah");
     assert.match(negative.headers.get("X-SIGNATURE") ?? "", /^[A-Za-z0-9+/=]+$/);
@@ -536,7 +521,7 @@ test("scenario defaults and explicit clears stay on that request", () => {
     method: "POST",
     endpoint: "https://bank.example/v1/test",
     config: {
-      headers: [{ id: partner, name: "X-PARTNER-ID", value: "partner-fixed" }, { id: auth, name: "Authorization", value: "Bearer stored" }],
+      headers: [{ id: partner, name: "X-PARTNER-ID", value: "partner-fixed" }, { id: auth, name: "Authorization", value: "Bearer stored" }, { name: "X-TIMESTAMP", required: true }],
       parameters: [{ name: "accountNo", in: "query", dataType: "string", required: false, defaultValue: "1" }],
       scripts: [{ fn: "timestamp", header: "X-TIMESTAMP" }],
       auth: { type: "basic", username: "kept", password: "secret" },
@@ -545,21 +530,42 @@ test("scenario defaults and explicit clears stay on that request", () => {
   };
   const first = service.normalizeServiceDraft(raw);
   const sealed = service.sealServiceConfig(first.config, raw, crypto);
-  const again = service.normalizeServiceDraft({ ...raw, config: { headers: [{ id: partner, name: "X-PARTNER-ID", description: "Mitra" }, { id: auth, name: "Authorization", description: "" }], body: first.config.body, response: { scenarios: raw.config.response.scenarios } } }, sealed);
+  const again = service.normalizeServiceDraft({ ...raw, config: { headers: [{ id: partner, name: "X-PARTNER-ID", description: "Mitra" }, { id: auth, name: "Authorization", description: "" }, { name: "X-TIMESTAMP", required: true }], body: first.config.body, response: { scenarios: raw.config.response.scenarios } } }, sealed);
   assert.equal(again.config.parameters[0].name, "accountNo");
   assert.equal(again.config.scripts[0].fn, "timestamp");
   assert.equal(again.config.auth.type, "basic");
   assert.equal(again.config.response.expectedResponseCode, "2000000");
   assert.throws(() => service.normalizeServiceDraft({ code: "dup", name: "Dup", method: "GET", endpoint: "https://bank.example/x", config: { headers: [{ name: "Authorization" }, { name: "authorization" }] } }), error => /dobel/.test(error.error));
   const scenario = sealed.response.scenarios[0];
-  const cleared = service.buildManagedRequest(raw.endpoint, raw.method, sealed, { scenario, headerOverrides: { [auth]: "" } }, crypto);
+  const manualTs = "2026-12-02T16:00:00+07:00";
+  assert.throws(() => service.buildManagedRequest(raw.endpoint, raw.method, sealed, { scenario, headerOverrides: { [auth]: "" } }, crypto), error => /Header wajib \(X-TIMESTAMP\)/.test(error.error));
+  const cleared = service.buildManagedRequest(raw.endpoint, raw.method, sealed, { scenario, headerOverrides: { [auth]: "" }, headers: { "X-TIMESTAMP": manualTs } }, crypto);
   assert.equal(cleared.headers.get("authorization"), null);
   assert.equal(cleared.headers.get("x-partner-id"), "partner-fixed");
-  assert.match(cleared.headers.get("x-timestamp"), /\+07:00$/);
-  const untouched = service.buildManagedRequest(raw.endpoint, raw.method, sealed, { scenario }, crypto);
+  assert.equal(cleared.headers.get("x-timestamp"), manualTs);
+  const untouched = service.buildManagedRequest(raw.endpoint, raw.method, sealed, { scenario, headers: { "X-TIMESTAMP": manualTs } }, crypto);
   assert.equal(untouched.headers.get("authorization"), null);
-  const replaced = service.buildManagedRequest(raw.endpoint, raw.method, sealed, { scenario, headerOverrides: { [auth]: "Bearer typed" } }, crypto);
+  const replaced = service.buildManagedRequest(raw.endpoint, raw.method, sealed, { scenario, headerOverrides: { [auth]: "Bearer typed" }, headers: { "X-TIMESTAMP": manualTs } }, crypto);
   assert.equal(replaced.headers.get("authorization"), "Bearer typed");
+
+  // Hidden headers remain sent with master/scenario defaults and cannot be overridden from Request tab.
+  const hiddenDraft = service.normalizeServiceDraft({
+    name: "Hidden Header Check", method: "POST", endpoint: "https://bank.example/v1/hidden",
+    config: {
+      headers: [
+        { id: partner, name: "X-PARTNER-ID", value: "partner-fixed", visible: false },
+        { id: auth, name: "Authorization", value: "Bearer visible-default", visible: true },
+      ],
+    },
+  });
+  const hiddenSealed = service.sealServiceConfig(hiddenDraft.config, { config: { headers: hiddenDraft.config.headers } }, crypto);
+  const hiddenCatalog = service.userServiceView(hiddenSealed);
+  assert.equal(hiddenCatalog.headerDefinitions[0].visible, false);
+  assert.equal(hiddenCatalog.headerDefinitions[1].visible, true);
+  assert.throws(() => service.buildManagedRequest(hiddenDraft.endpoint, hiddenDraft.method, hiddenSealed, { headerOverrides: { [partner]: "tampered" } }, crypto), error => /disembunyikan/.test(error.error));
+  const hiddenReq = service.buildManagedRequest(hiddenDraft.endpoint, hiddenDraft.method, hiddenSealed, { headerOverrides: { [auth]: "Bearer runtime" } }, crypto);
+  assert.equal(hiddenReq.headers.get("x-partner-id"), "partner-fixed");
+  assert.equal(hiddenReq.headers.get("authorization"), "Bearer runtime");
   assert.equal(scenarioHttpChecks(200, 200, null)[0].status, "passed");
   assert.equal(scenarioHttpChecks(401, 401, null)[0].status, "passed");
   assert.equal(scenarioHttpChecks(401, 200, null)[0].status, "failed");
@@ -626,18 +632,294 @@ test("migration archives existing service metadata and keeps the response contra
   } finally { await db.close(); }
 });
 
-test("Postman reports unresolved variables and preserves encoded form values", () => {
-  const item = [
-    {name:"Unresolved",request:{method:"POST",url:"https://example.test/check?q={{missing}}",body:{mode:"raw",raw:"{{body}}"}}},
-    {name:"Encoded",request:{method:"POST",url:"https://example.test/form",body:{mode:"urlencoded",urlencoded:[{key:"name",value:"{{sample}}"}]}}},
-    {name:"Unknown host", event:[{listen:"prerequest",script:{exec:['endPointUrl = "/check"']}}], request:{url:"{{unknownHost}}{{endPointUrl}}"}},
+test("Function resolves saved values by parameter name and treats input as literal text after editing", async () => {
+  const { normalizeWorkspaceFunction, runWorkspaceFunction } = require(join(root, "backend", "dist", "workspace-function.js"));
+  const body = "return prefix + suffix;";
+  const original = normalizeWorkspaceFunction({ parameters: [{ name: "suffix", value: "-01" }, { name: "prefix", value: "SUMUT" }], body });
+  assert.equal((await runWorkspaceFunction(original)).value, "SUMUT-01");
+  const swapped = normalizeWorkspaceFunction({ parameters: [
+    { name: "suffix", previousName: "prefix" },
+    { name: "prefix", previousName: "suffix", value: "prefix + suffix " },
+  ], body }, original);
+  assert.equal((await runWorkspaceFunction(swapped)).value, "prefix + suffix SUMUT");
+});
 
-  ];
-  const result = serviceDraftsFromPostman(JSON.stringify({item,variable:[{key:"sample",value:"a+b"},{key:"base_url",value:"https://example.test"}]}));
-  assert.equal(result.drafts.length,2);
-  assert.ok(result.warnings.some(item => item.includes("Unknown host")));
-  assert.equal(result.drafts[0].active,false);
-  assert.ok(result.warnings.some(item => item.includes("Unresolved")));
-  assert.equal(result.drafts[1].config.body.template,"name=a%2Bb");
-  assert.equal(result.drafts[1].config.body.mode,"raw");
+test("Function is fully dynamic without built-in signing wrappers, supports arbitrary logic, crypto primitives, console logs, and credential barriers", async () => {
+  const { normalizeWorkspaceFunction, runWorkspaceFunction } = require(join(root, "backend", "dist", "workspace-function.js"));
+  const { getXSignatureAccessTokenFunction, getXSignatureServiceFunction } = require(join(root, "backend", "dist", "simulator-signing.js"));
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" });
+  const stamp = "2026-12-02T12:00:00+07:00";
+
+  // 1. Built-in SNAP signer names are NOT injected into the dynamic runtime.
+  await assert.rejects(runWorkspaceFunction(normalizeWorkspaceFunction({
+    parameters: [{ name: "privateKeyPem", value: pem }, { name: "clientKey", value: "sample-client" }, { name: "xTimestamp", value: stamp }],
+    body: "return getXSignatureAccessTokenFunction(privateKeyPem, clientKey, xTimestamp);",
+  })), cause => cause.status === 400 && /getXSignatureAccessTokenFunction/.test(String(cause.error)));
+
+  // 2. Simple multiplication with variables in body (no parameters) and via parameters (saved or runtime).
+  const bodyOnlyMultiply = normalizeWorkspaceFunction({
+    parameters: [],
+    body: "const a = 7; const b = 6; return a * b;",
+  });
+  assert.equal((await runWorkspaceFunction(bodyOnlyMultiply)).value, 42);
+
+  const paramMultiply = normalizeWorkspaceFunction({
+    parameters: [{ name: "a", value: "9" }, { name: "b", value: "" }],
+    body: `const x = Number(a); const y = Number(b);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return { ok: false, error: "Angka tidak valid" };
+      return { ok: true, hasil: x * y, ekspresi: x + " x " + y };`,
+  });
+  assert.deepEqual((await runWorkspaceFunction(paramMultiply, { b: "8" })).value, { ok: true, hasil: 72, ekspresi: "9 x 8" });
+  assert.deepEqual((await runWorkspaceFunction(paramMultiply, { b: "abc" })).value, { ok: false, error: "Angka tidak valid" });
+
+  // 3. Dynamic Access Token signature written entirely in Body Function (WIB + 2 minutes, SHA256withRSA, Base64, console.log, multi-field return).
+  const accessTokenBody = `
+    if (!clientId || !privateKeyPem) {
+      return { ok: false, error: "clientId dan privateKeyPem wajib diisi" };
+    }
+    const now = new Date();
+    const wibPlus2 = new Date(now.getTime() + (2 * 60 + 7 * 60) * 60000);
+    const pad = (n) => String(n).padStart(2, "0");
+    const xTimestamp =
+      wibPlus2.getUTCFullYear() + "-" +
+      pad(wibPlus2.getUTCMonth() + 1) + "-" +
+      pad(wibPlus2.getUTCDate()) + "T" +
+      pad(wibPlus2.getUTCHours()) + ":" +
+      pad(wibPlus2.getUTCMinutes()) + ":" +
+      pad(wibPlus2.getUTCSeconds()) + "+07:00";
+    const stringToSign = clientId + "|" + xTimestamp;
+    const xSignatureAccessToken = crypto.sign("SHA256withRSA", privateKeyPem, stringToSign, "base64");
+    console.log("xSignatureAccessToken :", xSignatureAccessToken);
+    return { xTimestamp, xSignatureAccessToken, stringToSign };
+  `;
+  const accessTokenFn = normalizeWorkspaceFunction({
+    parameters: [{ name: "clientId", value: "sample-client" }, { name: "privateKeyPem", value: pem }],
+    body: accessTokenBody,
+  });
+  const signed = await runWorkspaceFunction(accessTokenFn);
+  assert.match(signed.value.xTimestamp, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+07:00$/);
+  assert.equal(signed.value.stringToSign, "sample-client|" + signed.value.xTimestamp);
+  assert.equal(signed.value.xSignatureAccessToken, getXSignatureAccessTokenFunction(pem, "sample-client", signed.value.xTimestamp, "base64"));
+  assert.equal(verify("RSA-SHA256", Buffer.from(signed.value.stringToSign), publicKey, Buffer.from(signed.value.xSignatureAccessToken, "base64")), true);
+  assert.equal(signed.logs?.length, 1);
+  assert.match(signed.logs[0], /xSignatureAccessToken :/);
+
+  // Verify hex-to-base64 conversion matches direct base64 signing and randomUUID works.
+  const hexConvert = await runWorkspaceFunction(normalizeWorkspaceFunction({
+    parameters: [{ name: "privateKeyPem", value: pem }, { name: "clientId", value: "sample-client" }, { name: "xTimestamp", value: stamp }],
+    body: `const hashHex = crypto.sign("RSA-SHA256", privateKeyPem, clientId + "|" + xTimestamp, "hex");
+      const base64 = crypto.encode(hashHex, "hex", "base64");
+      return { base64, uuid: crypto.randomUUID() };`,
+  }));
+  assert.equal(hexConvert.value.base64, getXSignatureAccessTokenFunction(pem, "sample-client", stamp, "base64"));
+  assert.match(hexConvert.value.uuid, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+
+  // 4. Dynamic Service signature written entirely in Body Function with crypto.digest + crypto.hmac.
+  const service = await runWorkspaceFunction(normalizeWorkspaceFunction({
+    parameters: [
+      { name: "clientSecret", value: "client-secret" }, { name: "method", value: "POST" }, { name: "relativeUrl", value: "/api/v1.0/transfer" },
+      { name: "accessToken", value: "token-abc" }, { name: "minifiedBody", value: "{\"a\":1}" }, { name: "xTimestamp", value: stamp },
+    ],
+    body: `const bodyHash = crypto.digest("sha256", minifiedBody || "", "hex");
+      const stringToSign = [method.toUpperCase(), relativeUrl, accessToken, bodyHash, xTimestamp].join(":");
+      return crypto.hmac("sha512", clientSecret, stringToSign, "hex");`,
+  }));
+  assert.equal(service.value, getXSignatureServiceFunction("client-secret", "POST", "/api/v1.0/transfer", "token-abc", "{\"a\":1}", stamp, "hex"));
+
+  // 5. Rejects standalone function wrapper; allows local helper functions + returns; rejects redeclaring crypto/console.
+  assert.throws(() => normalizeWorkspaceFunction({
+    parameters: [{ name: "clientKey", value: "sample-client" }],
+    body: "function nama(){ return clientKey; }",
+  }), cause => cause.status === 400 && /function nama/.test(String(cause.error)));
+  assert.throws(() => normalizeWorkspaceFunction({
+    parameters: [{ name: "clientKey", value: "sample-client" }],
+    body: "const crypto = {}; return clientKey;",
+  }), cause => cause.status === 400 && String(cause.error).includes("crypto"));
+
+  const withHelper = await runWorkspaceFunction(normalizeWorkspaceFunction({
+    parameters: [{ name: "privateKeyPem", value: pem }, { name: "clientKey", value: "sample-client" }, { name: "xTimestamp", value: stamp }],
+    body: `function getXSignatureAccessTokenFunction(key, id, ts) { return crypto.sign("RSA-SHA256", key, id + "|" + ts, "base64"); }
+      if (!privateKeyPem.includes("PRIVATE KEY")) return { error: "bukan PEM", signature: null };
+      if (clientKey === "bad") return { error: "client ditolak", signature: null };
+      return { signature: getXSignatureAccessTokenFunction(privateKeyPem, clientKey, xTimestamp), error: null, keyLength: privateKeyPem.length, skipped: undefined };`,
+  }));
+  assert.equal(withHelper.value.signature, getXSignatureAccessTokenFunction(pem, "sample-client", stamp, "base64"));
+  assert.deepEqual({ error: withHelper.value.error, keyLength: withHelper.value.keyLength, skipped: withHelper.value.skipped },
+    { error: null, keyLength: pem.length, skipped: undefined });
+
+  // 6. Secret barrier protects return values, thrown errors, and console.log output.
+  await assert.rejects(runWorkspaceFunction(normalizeWorkspaceFunction({
+    parameters: [{ name: "privateKeyPem", value: pem }],
+    body: "return privateKeyPem;",
+  })), cause => cause.status === 400 && !String(cause.error).includes("PRIVATE KEY") && !String(cause.error).includes(pem.slice(40, 80)));
+
+  await assert.rejects(runWorkspaceFunction(normalizeWorkspaceFunction({
+    parameters: [{ name: "privateKeyPem", value: pem }],
+    body: "throw new Error('leak: ' + privateKeyPem);",
+  })), cause => cause.status === 400 && !String(cause.error).includes("PRIVATE KEY") && !String(cause.error).includes(pem.slice(40, 80)));
+
+  const redactedLog = await runWorkspaceFunction(normalizeWorkspaceFunction({
+    parameters: [{ name: "privateKeyPem", value: pem }],
+    body: "console.log('secret:', privateKeyPem); return 'ok';",
+  }));
+  assert.equal(redactedLog.value, "ok");
+  assert.deepEqual(redactedLog.logs, ["[Log disamarkan karena memuat kredensial]"]);
+});
+
+test("Workspace Function binds named inputs, verifies Access Token headers and enforces grants independently", async () => {
+  process.env.NODE_ENV = "test";
+  process.env.AUTOSNAP_TEST_PGLITE = "memory://workspace-function";
+  const db = new DatabaseService();
+  await db.onModuleInit();
+  try {
+    const admin = { id: "fn-admin", role: "admin" };
+    const operator = { id: "fn-operator", role: "petugas" };
+    for (const actor of [admin, operator]) {
+      await db.query("INSERT INTO autosnap_users (id,email,username,name,salt,password_hash,role,active,privileges,created_at) VALUES ($1,$2,$1,$1,'salt','hash',$3,TRUE,$4::jsonb,$5)",
+        [actor.id, actor.id + "@example.test", actor.role, JSON.stringify(["api_workspace"]), new Date().toISOString()]);
+    }
+    const { replaceServiceGrants } = require(join(root, "backend", "dist", "api-service-store.js"));
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const pem = privateKey.export({ type: "pkcs8", format: "pem" });
+    let received;
+    const workspace = new ApiWorkspace(db, async (_url, init) => {
+      received = init.headers;
+      return Response.json({ responseCode: "2007300" });
+    });
+    const parameters = [
+      { name: "key", type: "secret", visible: true, required: true },
+      { name: "client", type: "text", visible: true, required: true },
+      { name: "stamp", type: "timestamp", visible: true, required: true },
+    ];
+    const draft = {
+      entryType: "function",
+      name: "Signature token",
+      functionDefinition: {
+        description: "Menghasilkan X-SIGNATURE untuk request Access Token B2B.",
+        parameters,
+        body: 'const id = client; return crypto.sign("RSA-SHA256", key, id + "|" + stamp, "base64");',
+      },
+    };
+    const fn = await workspace.run("workspaceAdminSave", draft, admin);
+    // Required + hidden parameter without value must be rejected when saving Master Data.
+    await assert.rejects(workspace.run("workspaceAdminSave", {
+      ...draft,
+      name: "Missing hidden required",
+      functionDefinition: {
+        description: "Test",
+        parameters: [{ name: "hiddenReq", value: "", visible: false, required: true }],
+        body: "return hiddenReq;",
+      },
+    }, admin), cause => cause.status === 400 && /Nilai parameter wajib/.test(String(cause.error)));
+    await assert.rejects(workspace.run("workspaceAdminSave", {
+      ...draft,
+      name: "Bad description",
+      functionDefinition: { ...draft.functionDefinition, description: pem },
+    }, admin), cause => cause.status === 400);
+    await assert.rejects(db.query("UPDATE autosnap_api_services SET method='GET' WHERE id=$1", [fn.id]),
+      cause => cause.code === "23514" && cause.constraint === "autosnap_workspace_entry_shape");
+    for (const mixed of [{ ...draft, method: "GET" }, { ...draft, entryType: "service" }, { ...draft, id: fn.id, expectedVersion: fn.updatedAt, entryType: "service" }]) {
+      await assert.rejects(workspace.run("workspaceAdminSave", mixed, admin), cause => cause.status === 400);
+    }
+    const stamp = "2026-12-02T16:15:00+07:00";
+    const runWithoutStamp = { functionId: fn.id, expectedVersion: fn.updatedAt, values: { key: pem, client: "sample-client" } };
+    const run = { functionId: fn.id, expectedVersion: fn.updatedAt, values: { key: pem, client: "sample-client", stamp } };
+    await assert.rejects(workspace.run("workspaceFunctionRun", run, operator), cause => cause.status === 403);
+    assert.deepEqual((await workspace.run("workspaceCatalog", {}, operator)).functions, []);
+    await replaceServiceGrants(db, operator.id, [fn.id], admin.id);
+    const catalog = await workspace.run("workspaceCatalog", {}, operator);
+    assert.equal(catalog.functions[0].name, draft.name);
+    assert.equal(catalog.functions[0].functionDefinition.description, draft.functionDefinition.description);
+    assert.deepEqual(catalog.functions[0].functionDefinition.parameters.map(p => p.required), [true, true, true]);
+    assert.equal(catalog.services.length, 0);
+    // Missing required parameter must throw an informative 400 alert.
+    await assert.rejects(workspace.run("workspaceFunctionRun", runWithoutStamp, operator), cause => cause.status === 400 && /Parameter wajib \(stamp\)/.test(String(cause.error)));
+    const result = await workspace.run("workspaceFunctionRun", run, operator);
+    assert.equal(Object.hasOwn(result, "timestamps"), false);
+    const { getXSignatureAccessTokenFunction } = require(join(root, "backend", "dist", "simulator-signing.js"));
+    assert.equal(result.value, getXSignatureAccessTokenFunction(pem, "sample-client", stamp, "base64"));
+    assert.equal(verify("RSA-SHA256", Buffer.from("sample-client|" + stamp), publicKey, Buffer.from(result.value, "base64")), true);
+    await assert.rejects(workspace.run("workspaceExecute", { serviceId: fn.id }, operator), cause => cause.status === 400);
+    const headers = ["X-SIGNATURE", "X-TIMESTAMP", "X-CLIENT-KEY"].map(name => ({ name }));
+    const svc = await workspace.run("workspaceAdminSave", { name: "Token", method: "POST", endpoint: "http://127.0.0.1:9/token", config: { headers, response: { scenarios: [{ id: "token-ok", name: "Token OK", httpStatus: 200, values: {} }] } } }, admin);
+    await assert.rejects(workspace.run("workspaceExecute", { serviceId: svc.id }, operator), cause => cause.status === 403);
+    await replaceServiceGrants(db, operator.id, [svc.id], admin.id);
+    const [tokenService] = (await workspace.run("workspaceCatalog", {}, operator)).services;
+    const values = { "X-SIGNATURE": result.value, "X-TIMESTAMP": stamp, "X-CLIENT-KEY": "sample-client" };
+    const headerOverrides = Object.fromEntries(tokenService.headerDefinitions.map(h => [h.id, values[h.name]]));
+    await workspace.run("workspaceExecute", { serviceId: svc.id, scenarioId: "token-ok", headerOverrides }, operator);
+    assert.equal(received.get("x-signature"), result.value);
+    assert.equal(received.get("x-timestamp"), stamp);
+    assert.equal(received.get("x-client-key"), "sample-client");
+    await assert.rejects(workspace.run("workspaceFunctionRun", run, operator), cause => cause.status === 403);
+    assert.doesNotMatch(JSON.stringify(await db.query("SELECT config FROM autosnap_api_services WHERE id=$1", [fn.id])), /BEGIN PRIVATE KEY/);
+    const audit = await db.one("SELECT detail FROM autosnap_audit_log WHERE target_id=$1 AND action='workspace_function_execute'", [fn.id]);
+    assert.deepEqual(audit.detail, {});
+    await workspace.run("workspaceAdminSave", { ...draft, id: fn.id, expectedVersion: fn.updatedAt, name: "Updated" }, admin);
+    await assert.rejects(workspace.run("workspaceFunctionRun", run, admin), cause => cause.status === 409);
+    const body = 'return crypto.sign("RSA-SHA256", privateKeyPem, clientKey + "|" + xTimestamp, "base64");';
+    const configured = await workspace.run("workspaceAdminSave", { name: "Stored signature", entryType: "function", functionDefinition: {
+      description: "Signing dengan kredensial tersimpan dan timestamp manual.",
+      body,
+      parameters: [
+        { name: "privateKeyPem", value: pem, visible: false, required: true },
+        { name: "clientKey", value: "stored-client", visible: false, required: true },
+        { name: "xTimestamp", value: "", visible: true, required: true },
+      ],
+    } }, admin);
+    // Filter workspaceAdminList by entryType.
+    const onlyFunctions = await workspace.run("workspaceAdminList", { entryType: "function" }, admin);
+    assert.ok(onlyFunctions.services.length >= 2 && onlyFunctions.services.every(item => item.entryType === "function"));
+    const onlyServices = await workspace.run("workspaceAdminList", { entryType: "service" }, admin);
+    assert.ok(onlyServices.services.length >= 1 && onlyServices.services.every(item => item.entryType === "service"));
+    await replaceServiceGrants(db, operator.id, [configured.id], admin.id);
+    const stored = await db.one("SELECT config FROM autosnap_api_services WHERE id=$1", [configured.id]);
+    const [privateParam, clientParam] = stored.config.parameters;
+    assert.ok(privateParam.sealed && clientParam.sealed);
+    assert.doesNotMatch(JSON.stringify(stored), /BEGIN PRIVATE KEY|stored-client/);
+    const operatorView = (await workspace.run("workspaceCatalog", {}, operator)).functions[0];
+    const editorView = (await workspace.run("workspaceAdminList", {}, admin)).services.find(item => item.id === configured.id);
+    assert.equal(operatorView.functionDefinition.description, "Signing dengan kredensial tersimpan dan timestamp manual.");
+    assert.deepEqual(operatorView.functionDefinition.parameters.map(p => p.visible), [false, false, true]);
+    assert.doesNotMatch(JSON.stringify(operatorView), /stored-client|BEGIN PRIVATE KEY|sealed/);
+    assert.doesNotMatch(JSON.stringify(editorView), /BEGIN PRIVATE KEY|sealed/);
+    assert.equal(editorView.functionDefinition.parameters[1].value, "stored-client");
+    assert.equal(editorView.functionDefinition.parameters[0].configured, true);
+    await assert.rejects(workspace.run("workspaceFunctionRun", { functionId: configured.id }, operator), cause => cause.status === 400 && /Parameter wajib \(xTimestamp\)/.test(String(cause.error)));
+    const signed = await workspace.run("workspaceFunctionRun", { functionId: configured.id, values: { xTimestamp: stamp } }, operator);
+    assert.equal(verify("RSA-SHA256", Buffer.from("stored-client|" + stamp), publicKey, Buffer.from(signed.value, "base64")), true);
+    await assert.rejects(workspace.run("workspaceFunctionRun", { functionId: configured.id, values: { clientKey: "override", xTimestamp: stamp } }, operator), cause => cause.status === 400 && /disembunyikan/.test(String(cause.error)));
+    const renamedParams = [
+      { name: "key", previousName: "privateKeyPem", visible: false },
+      { name: "client", previousName: "clientKey", value: "changed-client", visible: true },
+      { name: "xTimestamp", previousName: "xTimestamp", visible: true },
+    ];
+    const edit = { ...configured, expectedVersion: configured.updatedAt, name: "Stored signature", entryType: "function" };
+    const updated = await workspace.run("workspaceAdminSave", { ...edit, functionDefinition: { description: "Diperbarui", parameters: renamedParams, body: 'return crypto.sign("RSA-SHA256", key, client + "|" + xTimestamp, "base64");' } }, admin);
+    // Visible non-secret parameter exposes its default in catalog and can be overridden at runtime.
+    const visibleCatalog = (await workspace.run("workspaceCatalog", {}, operator)).functions[0];
+    assert.equal(visibleCatalog.functionDefinition.parameters[1].value, "changed-client");
+    assert.equal(visibleCatalog.functionDefinition.parameters[1].visible, true);
+    const again = await workspace.run("workspaceFunctionRun", { functionId: configured.id, values: { xTimestamp: stamp } }, operator);
+    assert.equal(verify("RSA-SHA256", Buffer.from("changed-client|" + stamp), publicKey, Buffer.from(again.value, "base64")), true);
+    const overriddenVisible = await workspace.run("workspaceFunctionRun", { functionId: configured.id, values: { client: "runtime-client", xTimestamp: stamp } }, operator);
+    assert.equal(verify("RSA-SHA256", Buffer.from("runtime-client|" + stamp), publicKey, Buffer.from(overriddenVisible.value, "base64")), true);
+    await workspace.run("workspaceAdminSave", { ...edit, expectedVersion: updated.updatedAt, functionDefinition: { parameters: [
+      { name: "key", previousName: "key", value: "", visible: false, required: false }, { name: "client", previousName: "client", visible: false }], body: "return client;" } }, admin);
+    assert.equal((await workspace.run("workspaceFunctionRun", { functionId: configured.id }, operator)).value, "changed-client");
+    assert.equal((await db.one("SELECT config FROM autosnap_api_services WHERE id=$1", [configured.id])).config.parameters[0].sealed, undefined);
+    const dynamic = await workspace.run("workspaceAdminSave", { entryType: "function", name: "Dynamic return", functionDefinition: {
+      parameters: [{ name: "client", value: "SUMUT" }],
+      body: "if (client === \"\") return { error: \"client kosong\" }; return { text: String(client), length: client.length, parts: [client, client.length], error: null };",
+    } }, admin);
+    assert.deepEqual((await workspace.run("workspaceFunctionRun", { functionId: dynamic.id }, admin)).value, { text: "SUMUT", length: 5, parts: ["SUMUT", 5], error: null });
+    const missing = await workspace.run("workspaceAdminSave", { entryType: "function", name: "Missing name", functionDefinition: { parameters: [{ name: "client", value: "SUMUT" }], body: "return missing;" } }, admin);
+    await assert.rejects(workspace.run("workspaceFunctionRun", { functionId: missing.id }, admin), cause => cause.status === 400 && !/PRIVATE KEY/.test(String(cause.error)));
+    const leak = await workspace.run("workspaceAdminSave", { entryType: "function", name: "Secret barrier", functionDefinition: { parameters: [{ name: "key", value: pem }], body: "const alias = key; return 'key=' + alias;" } }, admin);
+    await assert.rejects(workspace.run("workspaceFunctionRun", { functionId: leak.id }, admin), cause => {
+      const message = String(cause.error ?? "");
+      return cause.status === 400 && !message.includes("PRIVATE KEY") && !message.includes(pem.slice(40, 80));
+    });
+  } finally { await db.onModuleDestroy(); }
 });

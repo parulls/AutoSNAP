@@ -3,7 +3,6 @@
 import type { ReactNode } from "react";
 import type { Run } from "./model";
 import UiIcon from "./ui-icon";
-import IconButton from "./icon-button";
 import PaginationBar from "./pagination-bar";
 
 export const object = (entry: unknown): entry is Record<string, unknown> => !!entry && typeof entry === "object" && !Array.isArray(entry);
@@ -102,27 +101,5 @@ export function HistoryPager({
       busy={loading}
       onPageChange={(page) => onOffset((page - 1) * pageSize)}
     />
-  );
-}
-
-export function EvidenceActionButtons({
-  onDetail,
-  onPreview,
-  onDownload,
-  previewDisabled,
-  downloadDisabled,
-}: {
-  onDetail?: () => void;
-  onPreview?: () => void;
-  onDownload?: () => void;
-  previewDisabled?: boolean;
-  downloadDisabled?: boolean;
-}) {
-  return (
-    <div className="inline-actions">
-      {onDetail && <IconButton action="detail" onClick={onDetail} />}
-      {onPreview && <IconButton action="preview" disabled={previewDisabled} onClick={onPreview} />}
-      {onDownload && <IconButton action="download" disabled={downloadDisabled} onClick={onDownload} />}
-    </div>
   );
 }

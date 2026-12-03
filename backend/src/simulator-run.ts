@@ -117,13 +117,13 @@ async function resolveServiceSignature(provider:RecordRow,mode:SignatureMode,inp
     if(!hit.signature)throw {error:signatureHitError("service",url,hit.httpStatus,hit.response),status:502};
     return {signature:hit.signature,httpStatus:hit.httpStatus,response:hit.response,mode};
   }
-  if(snapUtilityKind(url)==="service"){
-    const request=snapUtilityRequest("service",{timestamp:input.timestamp,clientSecret:secret,method:input.method,endpoint:input.relative,accessToken:input.token,bodyText:input.body});
-    const hit=await hitApiSignature({url,headers:request.headers,body:request.body});
-    if(!hit.signature)throw {error:signatureHitError("service",url,hit.httpStatus,hit.response),status:502};
-    return {signature:hit.signature,httpStatus:hit.httpStatus,response:hit.response,mode};
+  if(snapUtilityKind(url)==="auth"){
+    throw {error:"URL Signature Service mengarah ke signature-auth. Gunakan endpoint signature-service.",status:400};
   }
-  throw {error:`Endpoint Signature Service tidak dikenali sebagai signature-service SNAP: ${url}. Contoh: /snapgov/api/v1.0.0/utilities/signature-service`,status:400};
+  const request=snapUtilityRequest("service",{timestamp:input.timestamp,clientSecret:secret,method:input.method,endpoint:input.relative,accessToken:input.token,bodyText:input.body});
+  const hit=await hitApiSignature({url,headers:request.headers,body:request.body});
+  if(!hit.signature)throw {error:signatureHitError("service",url,hit.httpStatus,hit.response),status:502};
+  return {signature:hit.signature,httpStatus:hit.httpStatus,response:hit.response,mode};
 }
 
 function fetchFailure(url:string,error:unknown){
@@ -200,7 +200,8 @@ export async function runClientSimulator(db:DatabaseService,records:RecordRow[],
   if(!clientId)throw {error:"Client ID penyedia wajib diisi.",status:400};
 
   const tsConfig=timestampConfig(provider,overrides);
-  const timestamp=ensureFutureTimestamp(tsConfig,overrides.timestamp,"positive");
+  const timestampMode=scenario.id==="CUSTOM"||scenario.mutation!=="NONE"?"negative":"positive";
+  const timestamp=ensureFutureTimestamp(tsConfig,overrides.timestamp,timestampMode);
   const partnerId=overrides.partnerId?.trim()||value(service,"partnerId")||value(provider,"partnerId");
   if(!partnerId)throw {error:"X-PARTNER-ID wajib diisi pada penyedia atau API Service. Tidak memakai Client ID sebagai pengganti.",status:400};
   const channelId=overrides.channelId?.trim()||value(service,"channelId")||value(provider,"channelId")||"";
@@ -210,7 +211,7 @@ export async function runClientSimulator(db:DatabaseService,records:RecordRow[],
   const duplicateReuse=scenario.mutation==="EXTERNAL_ID_REUSE";
   if(duplicateReuse){
     if(input.confirmDuplicateExternalId!==true)throw {error:"Konfirmasi diperlukan sebelum menjalankan baseline bank dan uji duplikat lewat ASPI.",status:400};
-    if(!duplicateExternalIdAllowed(baseUrl,provider.data.allowDuplicateExternalId===true))throw {error:"Skenario X-EXTERNAL-ID duplikat hanya diizinkan pada environment sandbox atau pengujian.",status:400};
+    if(!duplicateExternalIdAllowed(baseUrl,provider.data.allowDuplicateExternalId===true,provider.data.environmentType))throw {error:"Skenario X-EXTERNAL-ID duplikat hanya diizinkan pada environment sandbox atau pengujian.",status:400};
     externalId=mintClientSimulatorExternalId();
   }else if(!externalId||overrides.regenerateExternalId===true){
     externalId=mintClientSimulatorExternalId();
@@ -221,9 +222,10 @@ export async function runClientSimulator(db:DatabaseService,records:RecordRow[],
   const bodyText=typeof overrides.body==="string"?overrides.body:typeof service.data.defaultBody==="string"?service.data.defaultBody:typeof service.data.requestBody==="string"?String(service.data.requestBody):"{}";
   const bodyTooLarge=jsonDocumentError(bodyText,"JSON");
   if(bodyTooLarge)throw {error:bodyTooLarge,status:413};
-  if(bodyText.includes("replaced_in_prescript"))throw {error:"Request body masih berisi replaced_in_prescript. Di koleksi SNAP Batubara: partnerServiceId dan prefix_real = 9296, additionalInfo.clientid = 51.",status:400};
+  if(bodyText.includes("replaced_in_prescript"))throw {error:"Request body masih berisi placeholder replaced_in_prescript. Ganti dengan nilai aktual sebelum menjalankan pengujian.",status:400};
   if(!channelId.trim())throw {error:"CHANNEL-ID wajib diisi untuk form Client Simulator ASPI.",status:400};
-  if(!deviceId.trim())throw {error:"X-DEVICE-ID wajib. Bank Sumut menolak request tanpa header ini. Koleksi SNAP Batubara memakai h2hBatubara.",status:400};
+  const requireDeviceId=service.data.requireDeviceId!==undefined?service.data.requireDeviceId!==false:provider.data.requireDeviceId!==false;
+  if(requireDeviceId&&!deviceId.trim())throw {error:"X-DEVICE-ID wajib diisi pada penyedia atau API Service.",status:400};
   const minified=method==="GET"||method==="HEAD"?"":minifyJsonBody(bodyText||"{}");
 
   const accessMode=normalizeSignatureMode(provider.data.signatureAccessTokenMode??"FUNCTION");

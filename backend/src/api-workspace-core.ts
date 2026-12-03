@@ -119,7 +119,6 @@ export function normalizeDraft(raw: unknown): WorkspaceDraft {
   };
 }
 
-const SNAP_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+07:00$/;
 const AUTOMATIC_TIMESTAMPS = new Set(["TIMESTAMP", "X_TIMESTAMP"]);
 
 /** SNAP header clock: yyyy-MM-ddTHH:mm:ss+07:00, without milliseconds. */
@@ -160,19 +159,36 @@ function hostListed(host: string, allowed: string[]) {
   return allowed.some(entry => entry.startsWith("*.") ? host.endsWith(entry.slice(1)) && host.length > entry.length - 1 : host === entry);
 }
 
+function normalizeIpAddress(address: string) {
+  const raw = address.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  const dotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(raw);
+  if (dotted) return dotted[1];
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(raw);
+  if (hex) {
+    const hi = parseInt(hex[1], 16);
+    const lo = parseInt(hex[2], 16);
+    return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
+  return raw;
+}
+
+function isLoopbackIp(ip: string) {
+  return ip === "localhost" || ip === "::1" || ip === "0.0.0.0" || ip === "::" || ip.startsWith("127.");
+}
+
 export function privateAddress(address: string) {
-  const ip = address.toLowerCase().replace(/^\[|\]$/g, "");
-  if (ip === "::1" || ip === "0.0.0.0" || ip === "::") return false;
-  if (ip.startsWith("127.")) return false;
-  if (ip.startsWith("10.") || ip.startsWith("192.168.") || ip.startsWith("169.254.")) return true;
+  const ip = normalizeIpAddress(address);
+  if (isLoopbackIp(ip)) return process.env.NODE_ENV === "production";
+  if (ip.startsWith("10.") || ip.startsWith("192.168.") || ip.startsWith("169.254.") || ip.startsWith("0.")) return true;
   const parts = ip.split(".").map(Number);
   if (parts.length === 4 && parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  if (parts.length === 4 && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
   if (ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("fe80")) return true;
   return false;
 }
 
 export function metadataAddress(address: string) {
-  const ip = address.toLowerCase();
+  const ip = normalizeIpAddress(address);
   return ip === "169.254.169.254" || ip === "fd00:ec2::254" || ip.startsWith("169.254.");
 }
 
@@ -182,13 +198,15 @@ export function workspaceUrlIssue(raw: string, allowedHosts = allowedWorkspaceHo
   let url: URL;
   try { url = new URL(raw); } catch { return "URL tidak valid."; }
   if (url.username || url.password) return "URL tidak boleh berisi username atau password.";
-  const host = url.hostname.toLowerCase();
-  const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
-  if (url.protocol === "http:" && !loopback) return "HTTP hanya diizinkan ke localhost. Gunakan HTTPS.";
+  const host = normalizeIpAddress(url.hostname);
+  const loopback = isLoopbackIp(host);
+  const allowLoopback = loopback && (process.env.NODE_ENV !== "production" || process.env.AUTOSNAP_WORKSPACE_ALLOW_PRIVATE === "true");
+  if (url.protocol === "http:" && !allowLoopback) return "HTTP hanya diizinkan ke localhost pada mode pengembangan. Gunakan HTTPS.";
   if (url.protocol !== "http:" && url.protocol !== "https:") return "Protokol URL tidak diizinkan.";
   if (metadataAddress(host)) return "Alamat metadata cloud ditolak.";
+  if (loopback && !allowLoopback) return "Alamat loopback tidak diizinkan pada lingkungan produksi.";
   if (!loopback && !hostListed(host, allowed)) return `Host ${host} tidak ada di daftar host yang diizinkan.`;
-  if (!loopback && privateAddress(host) && process.env.AUTOSNAP_WORKSPACE_ALLOW_PRIVATE !== "true") return "Alamat jaringan privat ditolak.";
+  if (!allowLoopback && privateAddress(host) && process.env.AUTOSNAP_WORKSPACE_ALLOW_PRIVATE !== "true") return "Alamat jaringan privat ditolak.";
   return null;
 }
 
@@ -225,8 +243,6 @@ export function buildRequestHeaders(draft: WorkspaceDraft, variables: Map<string
   for (const header of draft.auth.headers ?? []) if (header.enabled && draft.auth.type === "custom") headers.set(header.key, applyVariables(header.value, variables));
   if (draft.bodyMode === "json" && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   if (draft.bodyMode === "urlencoded" && !headers.has("Content-Type")) headers.set("Content-Type", "application/x-www-form-urlencoded");
-  const timestamp = headers.get("X-TIMESTAMP");
-  if (timestamp !== null && !SNAP_TIMESTAMP.test(timestamp)) headers.set("X-TIMESTAMP", jakartaTimestamp());
   return headers;
 }
 

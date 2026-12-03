@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
+import Button from "./button";
 import UiIcon from "./ui-icon";
 import ModalBackButton from "./modal-back";
 
@@ -119,9 +120,9 @@ export default function TestingProgress({progress,running,formReady,connectionWa
       </div>
       <div className="modal-footer terminal-actions">
         {ownActive
-          ?<><span>{evidence?"Request API tidak dikirim ulang. PDF yang sudah tersimpan tetap aman.":"Permintaan yang sudah terkirim tetap tercatat di riwayat."}</span><button type="button" className="danger-button" disabled={stopping||progress.status==="cancel_requested"} onClick={()=>void cancel()}>{stopping||progress.status==="cancel_requested"?"Menghentikan…":evidence?"Batalkan pengambilan":"Batalkan pengujian"}</button></>
+          ?<><span>{evidence?"Request API tidak dikirim ulang. PDF yang sudah tersimpan tetap aman.":"Permintaan yang sudah terkirim tetap tercatat di riwayat."}</span><Button variant="danger" busy={stopping||progress.status==="cancel_requested"} onClick={()=>void cancel()}>{evidence?"Batalkan pengambilan":"Batalkan pengujian"}</Button></>
           :<>
-            {onRetryEvidence&&formReady&&<button type="button" className="secondary-button" onClick={()=>void onRetryEvidence()}>Ambil ulang bukti</button>}
+            {onRetryEvidence&&formReady&&<Button variant="secondary" onClick={()=>void onRetryEvidence()}>Ambil ulang bukti</Button>}
             {!canClose&&<span>{`Menunggu formulir ${product} siap dipakai kembali…`}</span>}
             <span>{formReady?"Catatan tersimpan di detail riwayat pengujian.":accountBusy?"Formulir belum siap: akun portal sedang dipakai proses lain.":"Menunggu sesi portal dilepas…"}</span>
           </>}

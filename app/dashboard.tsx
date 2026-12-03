@@ -7,6 +7,7 @@ import { rangeForPeriod } from "./history-period";
 import { operatorLabel, useHistory } from "./use-history";
 import { can } from "./privileges";
 import { clientSimulatorHistoryLabel } from "./client-simulator-name";
+import Button from "./button";
 import IconButton from "./icon-button";
 import { HistoryPager } from "./testing-shared";
 import { moduleForRun, type WorkspaceFocus } from "./workspace-focus";
@@ -146,10 +147,10 @@ export default function Dashboard({
 
         <IconButton
           action="refresh"
+          busy={refreshing}
           disabled={refreshing || history.loading}
           onClick={() => void refreshDashboard()}
-          title={refreshing ? "Memperbarui…" : "Refresh"}
-          aria-label={refreshing ? "Memperbarui" : "Refresh"}
+          label={refreshing ? "Memperbarui…" : "Refresh"}
         />
       </div>
 
@@ -277,8 +278,8 @@ export default function Dashboard({
                     </td>
                     <td>
                       <div className="inline-actions">
-                        <IconButton action="detail" label={`Detail ${String(context.service || run.notes || "pengujian")}`} onClick={() => setDetail(run)} />
-                        {can(state.user, modulePrivilege[moduleForRun(run.mode)]) && <IconButton action="link" label="Buka di modul" onClick={() => openModule(carry(moduleForRun(run.mode), run))} />}
+                        <IconButton action="detail" size="sm" label={`Detail ${String(context.service || run.notes || "pengujian")}`} onClick={() => setDetail(run)} />
+                        {can(state.user, modulePrivilege[moduleForRun(run.mode)]) && <IconButton action="link" size="sm" label="Buka di modul" onClick={() => openModule(carry(moduleForRun(run.mode), run))} />}
                       </div>
                     </td>
                   </tr>
@@ -334,8 +335,8 @@ function RunDetail({ run, onClose, onOpen }: { run: Run; onClose: () => void; on
         <pre className="snippet-code">{pretty(run.response)}</pre>
       </div>
       <div className="modal-footer">
-        {onOpen && <button type="button" className="secondary-button" onClick={onOpen}>Buka di modul</button>}
-        <button type="button" className="primary-button" onClick={onClose}>Tutup</button>
+        <Button variant="secondary" onClick={onClose}>Tutup</Button>
+        {onOpen && <Button onClick={onOpen}>Buka di modul</Button>}
       </div>
     </div>
   </div>;

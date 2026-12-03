@@ -4,7 +4,7 @@ import { saveConnection } from "./connection";
 import { accountInsight, createAccount, recaptchaPublicConfig, updateAccount, verifyPassword, verifyRecaptcha, type Operator } from "./accounts";
 import { Controller, Get, Module, Post, Req, Res } from "@nestjs/common";
 import type { Request, Response } from "express";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseService, type RecordRow, type RunRow } from "./database.service";
@@ -16,7 +16,6 @@ import { BALANCE_PATH,balanceResponseChecks, mockBalance, object, validateBalanc
 import { AspiFormResolver } from "./aspi-form-resolver";
 import { AspiSessionManager } from "./aspi-session-manager";
 import { clientAddress } from "./http-security";
-import { requestPasswordReset, resetPasswordWithOtp } from "./password-reset";
 import { can, hasPrivilege, normalizeRole, normalizedPrivileges, assertAssignablePrivileges } from "./privileges";
 import { createZip } from "./zip";
 import { RunControl } from "./run-control";
@@ -136,9 +135,17 @@ export class AutoSnapController {
       const [records,runs,scenarios,operators,roleRows]=await Promise.all([this.allRecords(),this.db.query<RunRow>("SELECT * FROM autosnap_runs WHERE operator_id=$1 ORDER BY created_at DESC LIMIT 500",[user.id]),this.catalog(),this.db.query<Operator>("SELECT id,name,email,username,role,active,privileges,created_at FROM autosnap_users WHERE ($1=TRUE OR id=$2) ORDER BY created_at",[canListUsers,user.id]),this.db.query<{id:string;name:string}>("SELECT id,name FROM autosnap_roles")]);
       const roleName=(role:string)=>roleRows.find(item=>item.id===role)?.name??(role==="admin"?"Admin":role==="petugas"?"Petugas":role);
       const account=(item:Operator)=>{const role=normalizeRole(item.role)??"petugas";return {...item,role,roleName:roleName(role),privileges:normalizedPrivileges(item.privileges,role),createdAt:item.created_at};};
-      return res.json({user:account(user),operators:operators.map(account),records:records.map(row => {
+      const canMaster=can(user,"master_data"),canDev=can(user,"dev_site"),canSim=can(user,"client_simulator"),canDash=can(user,"dashboard");
+      const allowedKinds=new Set<string>();
+      if(canMaster)for(const k of kinds)allowedKinds.add(k);
+      else{
+        if(canDev)for(const k of ["snap_user","client","project","environment","endpoint","service","template"])allowedKinds.add(k);
+        if(canSim)for(const k of ["snap_user","sim_provider","sim_service"])allowedKinds.add(k);
+        if(canDash)for(const k of ["environment","endpoint","service","sim_provider","sim_service"])allowedKinds.add(k);
+      }
+      return res.json({user:account(user),operators:operators.map(account),records:records.filter(row=>allowedKinds.has(row.kind)).map(row => {
         const record = publicRecord(row);
-        if (row.kind === "service" && !can(user,"master_data") && !can(user,"dev_site")) {
+        if (row.kind === "service" && !canMaster && !canDev) {
           delete record.data.config;
           delete record.data.requestBody;
         }
@@ -153,27 +160,13 @@ export class AutoSnapController {
       if(action==="setup")return await this.setup(req,res,input);
       if(action==="register"){
         await this.enforceRateLimit(`register:${clientAddress(req)}`,5,15*60_000);
-        await verifyRecaptcha(input,req.ip);
+        await verifyRecaptcha(input,clientAddress(req));
         const count=await this.db.one<{n:string}>("SELECT COUNT(*)::text AS n FROM autosnap_users");
         if(!Number(count?.n))return this.fail(res,clientError("Buat administrator pertama terlebih dahulu."));
         await createAccount(this.db,input,"petugas",false);
         return res.json({ok:true,message:"Pendaftaran berhasil. Tunggu admin mengaktifkan akun."});
       }
       if(action==="login")return await this.login(req,res,input);
-      if(action==="forgotPassword"){
-        const forgotEmail=String(input.email??"").trim().toLowerCase();
-        await this.enforceRateLimit(`forgot:${clientAddress(req)}`,5,15*60_000);
-        await verifyRecaptcha(input,req.ip);
-        await this.enforceRateLimit(`forgot-email:${forgotEmail}`,3,15*60_000);
-        await this.enforceRateLimit(`forgot-cooldown:${forgotEmail}`,1,60_000);
-        return res.json(await requestPasswordReset(this.db,input.email));
-      }
-      if(action==="resetPassword"){
-        await this.enforceRateLimit(`reset:${clientAddress(req)}`,10,15*60_000);
-        await this.enforceRateLimit(`reset-id:${String(input.resetId??"").slice(0,80)}`,8,15*60_000);
-        await resetPasswordWithOtp(this.db,input);
-        return res.json({ok:true,message:"Password berhasil diperbarui. Silakan masuk."});
-      }
       const user=await this.user(req);if(!user)return this.fail(res,clientError("Sesi login diperlukan.",401));
       if(action.startsWith("workspace")){
         const serviceAdmin=action.startsWith("workspaceAdmin");
@@ -181,8 +174,7 @@ export class AutoSnapController {
         if(serviceAdmin&&!can(user,"master_data"))return this.fail(res,clientError("Anda tidak memiliki privilege Master Data.",403));
         else if(serviceGrant&&!can(user,"user_management"))return this.fail(res,clientError("Anda tidak memiliki privilege User Management.",403));
         else if(!serviceAdmin&&!serviceGrant&&!can(user,"api_workspace"))return this.fail(res,clientError("Anda tidak memiliki privilege API Workspace.",403));
-        if(action==="workspaceExecute"){res.setHeader("Cache-Control","no-store");await this.enforceRateLimit(`workspace:${user.id}`,30,10*60_000);}
-        if(action==="workspaceAdminImport")await this.enforceRateLimit(`workspace-import:${user.id}`,10,60_000);
+        if(action==="workspaceExecute"||action==="workspaceFunctionRun"){res.setHeader("Cache-Control","no-store");await this.enforceRateLimit(`workspace:${user.id}`,30,10*60_000);}
         return res.json(await new ApiWorkspace(this.db).run(action,input,user));
       }
       if(action==="logout"){
@@ -222,14 +214,17 @@ export class AutoSnapController {
       if(action==="linkClientServices"){
         if(!can(user,"master_data"))return this.fail(res,clientError("Anda tidak memiliki privilege Master Data.",403));
         const environmentId=String(input.environmentId??"");
-        const appendIds=Array.isArray(input.appendServiceIds)?input.appendServiceIds.map(id=>String(id)).filter(id=>/^[0-9a-f-]{8,}$/i.test(id)).slice(0,200):[];
-        const replaceIds=Array.isArray(input.serviceIds)?input.serviceIds.map(id=>String(id)).filter(id=>/^[0-9a-f-]{8,}$/i.test(id)).slice(0,200):null;
+        const idOk=(id:string)=>/^[A-Za-z0-9_-]{1,120}$/.test(id);
+        const appendIds=Array.isArray(input.appendServiceIds)?input.appendServiceIds.map(id=>String(id).trim()).filter(idOk).slice(0,200):[];
+        const removeIds=Array.isArray(input.removeServiceIds)?new Set(input.removeServiceIds.map(id=>String(id).trim()).filter(idOk).slice(0,200)):null;
+        const replaceIds=Array.isArray(input.serviceIds)?input.serviceIds.map(id=>String(id).trim()).filter(idOk).slice(0,200):null;
         const rows=await this.allRecords();
         const environment=get(rows,environmentId,"environment");
         if(!environment)return this.fail(res,clientError("Dev Site Client tidak ditemukan.",404));
         const valid=new Set(rows.filter(row=>row.kind==="service").map(row=>row.id));
-        const prior=Array.isArray(environment.data.linkedServiceIds)?environment.data.linkedServiceIds.map(String):[];
-        const serviceIds=replaceIds??Array.from(new Set([...prior,...appendIds]));
+        const prior=Array.isArray(environment.data.linkedServiceIds)?environment.data.linkedServiceIds.map(String).filter(id=>valid.has(id)):[];
+        const base=replaceIds??Array.from(new Set([...prior,...appendIds]));
+        const serviceIds=removeIds?base.filter(id=>!removeIds.has(id)):base;
         if(serviceIds.some(id=>!valid.has(id)))return this.fail(res,clientError("Satu atau lebih API Service tidak valid."));
         const data={...environment.data,linkedServiceIds:serviceIds};
         await this.db.query("UPDATE autosnap_records SET data=$1::jsonb,updated_at=$2 WHERE id=$3",[JSON.stringify(data),new Date().toISOString(),environment.id]);
@@ -719,8 +714,10 @@ export class AutoSnapController {
     const count=await this.db.one<{n:string}>("SELECT COUNT(*)::text AS n FROM autosnap_users");
     if(Number(count?.n))return this.fail(res,clientError("Admin sudah dibuat.",409));
     const host=String(req.headers["x-autosnap-host"]??req.hostname).split(":")[0],local=["localhost","127.0.0.1"].includes(host);
-    if((process.env.NODE_ENV==="production"||!local)&&(!process.env.AUTOSNAP_SETUP_TOKEN||input.setupToken!==process.env.AUTOSNAP_SETUP_TOKEN))return this.fail(res,clientError("Setup publik memerlukan AUTOSNAP_SETUP_TOKEN.",403));
-    await verifyRecaptcha(input,req.ip);
+    const expectedSetupToken=String(process.env.AUTOSNAP_SETUP_TOKEN??""),providedSetupToken=String(input.setupToken??"");
+    const setupTokenMatches=expectedSetupToken.length>0&&providedSetupToken.length===expectedSetupToken.length&&timingSafeEqual(Buffer.from(providedSetupToken),Buffer.from(expectedSetupToken));
+    if((process.env.NODE_ENV==="production"||!local)&&!setupTokenMatches)return this.fail(res,clientError("Setup publik memerlukan AUTOSNAP_SETUP_TOKEN.",403));
+    await verifyRecaptcha(input,clientAddress(req));
     const id=await createAccount(this.db,input,"admin",true,true);
     await this.newSession(req,res,id);return res.json({ok:true});
   }
@@ -906,7 +903,7 @@ export class AutoSnapController {
     if(path===BALANCE_PATH&&method!=="POST")return this.fail(res,clientError("Balance Inquiry harus menggunakan POST."));
     if(mode==="live"){
       const missing:string[]=[];
-      for(const [key,label] of [["baseUrl","Base URL Bank Sumut"],["tokenPath","Path API Keamanan / access token"],["rsaEncoding","Encoding RSA"],["hmacEncoding","Encoding HMAC"]])if(!value(environment,key))missing.push(label);
+      for(const [key,label] of [["baseUrl","Base URL penyedia"],["tokenPath","Path API Keamanan / access token"],["rsaEncoding","Encoding RSA"],["hmacEncoding","Encoding HMAC"]])if(!value(environment,key))missing.push(label);
       for(const [key,label] of [["clientId","Client ID"],["clientSecret","Client Secret"],["privateKey","Private Key"],["channelId","CHANNEL-ID"]])if(!value(client,key))missing.push(label);
       if(!client.partner_id)missing.push("X-PARTNER-ID");
       if(missing.length)return this.fail(res,clientError("Lengkapi Master Data Dev Site Client sebelum hit API: "+missing.join(", ")+"."));
@@ -1002,7 +999,8 @@ export class AutoSnapController {
       if(/\{\{[^}]+\}\}/.test(JSON.stringify(automaticRegistration.body)))return this.fail(res,clientError("Request Card Registration otomatis masih memiliki placeholder yang belum diisi."));
     }
     if(!bodyText&&/\{\{[^}]+\}\}/.test(JSON.stringify(body)))return this.fail(res,clientError("Masih ada placeholder yang belum diisi pada request."));
-    const negativeFieldCase=scenarioId?.endsWith(".3")||scenarioId?.endsWith(".4");
+    const scenarioMeta=scenario as (typeof scenario & {skipBodyValidation?:boolean;duplicateExternalId?:boolean;corruptSignature?:boolean})|undefined;
+    const negativeFieldCase=scenarioMeta?.skipBodyValidation===true||scenarioId?.endsWith(".3")||scenarioId?.endsWith(".4");
     if(isBalance&&!negativeFieldCase&&!bodyText){
       const validationBody=automaticRegistration?{...body,bankCardToken:"AUTO_FROM_CARD_REGISTRATION"}:body;
       const errors=validateBalanceRequest(validationBody,useCase==="B2B2C"&&!!value(snapUser??undefined,"customerToken"));
@@ -1018,7 +1016,7 @@ export class AutoSnapController {
     const profileHeaders:Record<string,string>={};
     for(const [header,field] of [["ORIGIN","origin"],["X-IP-ADDRESS","ipAddress"],["X-LATITUDE","latitude"],["X-LONGITUDE","longitude"]])if(value(client,field))profileHeaders[header]=value(client,field);
     const requestHeaders={...profileHeaders,...extraHeaders,...(testType==="custom"?customHeaders:{})};
-    const day=isoJakarta().slice(0,10),existing=await this.db.one("SELECT 1 AS n FROM autosnap_external_ids WHERE environment_id=$1 AND external_id=$2 AND day=$3",[environment.id,externalId,day]),duplicateCase=scenarioId?.endsWith(".5");
+    const day=isoJakarta().slice(0,10),existing=await this.db.one("SELECT 1 AS n FROM autosnap_external_ids WHERE environment_id=$1 AND external_id=$2 AND day=$3",[environment.id,externalId,day]),duplicateCase=scenarioMeta?.duplicateExternalId===true||scenarioId?.endsWith(".5");
     if(duplicateCase&&!existing)return this.fail(res,clientError("Untuk skenario duplikat, isi X-EXTERNAL-ID yang sudah dijalankan hari ini."));
     if(existing&&!duplicateCase)return this.fail(res,clientError("X-EXTERNAL-ID sudah dipakai hari ini.",409));
     if(!duplicateCase){const claimed=await this.db.query("INSERT INTO autosnap_external_ids (environment_id,external_id,day) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING external_id",[environment.id,externalId,day]);if(!claimed.length)return this.fail(res,clientError("X-EXTERNAL-ID sudah dipakai hari ini.",409));}
@@ -1058,7 +1056,7 @@ export class AutoSnapController {
     }else{
       await progress("api_request","running",`${service.name} - ${method} ${path}`);
       // Live Balance Inquiry always goes through Security token_b2b; provided_token must not bypass it.
-      try{result=await this.engine.hit({baseUrl:value(environment,"baseUrl"),path,method,body,client,user:snapUser??null,scenarioId,externalId,extraHeaders:requestHeaders,negativeAccessToken,signal:control.signal,authFlow:isBalance?"token_b2b":value(environment,"authFlow")||"token_b2b",useCase,tokenPath:value(environment,"tokenPath")||"/api/v1.0/access-token/b2b",rsaEncoding:value(environment,"rsaEncoding")||"base64",hmacEncoding:value(environment,"hmacEncoding")||"hex"});}
+      try{result=await this.engine.hit({baseUrl:value(environment,"baseUrl"),path,method,body,client,user:snapUser??null,scenarioId,externalId,extraHeaders:requestHeaders,negativeAccessToken,corruptSignature:scenarioMeta?.corruptSignature===true,signal:control.signal,authFlow:isBalance?"token_b2b":value(environment,"authFlow")||"token_b2b",useCase,tokenPath:value(environment,"tokenPath")||"/api/v1.0/access-token/b2b",rsaEncoding:value(environment,"rsaEncoding")||"base64",hmacEncoding:value(environment,"hmacEncoding")||"hex"});}
       catch{result={status:null,outcome:"TRANSPORT_ERROR",body:{error:"Request API gagal. Periksa konfigurasi dan koneksi target."},request:{method,path,externalId,body}};}
       await progress("api_request",result.status===null?"failed":"completed",result.status===null?"Target tidak memberikan response":`${service.name} - response diterima`);
     }

@@ -3,6 +3,7 @@
 import {useEffect,useMemo,useRef,useState} from "react";
 import type {Api,Item} from "./model";
 import type {EndpointConfig} from "../backend/src/endpoint-config";
+import Button from "./button";
 import UiIcon from "./ui-icon";
 import ModalBackButton from "./modal-back";
 
@@ -83,9 +84,7 @@ export default function DocumentationImport({users,endpoint,service,api,reload,o
               onChange={event=>changeUrl(event.target.value)}
               onKeyDown={event=>{if(event.key==="Enter"&&url.trim()&&userId){event.preventDefault();void inspect();}}}/>
           </label>
-          <button type="button" className="primary-button" disabled={busy||!url.trim()||!userId} onClick={()=>void inspect()}>
-            {working==="reading"?<><span className="button-spinner" aria-hidden="true"/>Membaca…</>:"Baca dokumentasi"}
-          </button>
+          <Button busy={working==="reading"} disabled={busy||!url.trim()||!userId} onClick={()=>void inspect()}>Baca dokumentasi</Button>
         </div>
         {working==="reading"&&<p className="documentation-reading" role="status">Membaca dokumentasi ASPI…</p>}
         {parsed&&config&&<div className="documentation-result">
@@ -101,7 +100,10 @@ export default function DocumentationImport({users,endpoint,service,api,reload,o
               </label>
             </section>
             <section className="documentation-settings">
-              <h3>Autentikasi & validasi</h3>
+              <div className="section-header compact">
+                <h3>Autentikasi & validasi</h3>
+                <Button variant="text" aria-expanded={overrides} disabled={busy} onClick={() => setOverrides(!overrides)}>{overrides ? "Tutup pengaturan" : "Ubah konfigurasi"}</Button>
+              </div>
               <dl className="documentation-values">
                 <div><dt>Autentikasi</dt><dd>{({unknown:"Perlu dipilih",b2b:"B2B",b2b2c:"B2B2C tidak dipakai",none:"Tanpa autentikasi"})[config.authFlow]??"Perlu dipilih"}</dd></div>
                 <div><dt>HTTP status</dt><dd>{config.expectedHttpStatus??"Belum tersedia"}</dd></div>
@@ -109,7 +111,6 @@ export default function DocumentationImport({users,endpoint,service,api,reload,o
                 <div><dt>Parameter</dt><dd>{config.parameters?.length??0} dari dokumentasi</dd></div>
               </dl>
               {missing.length>0&&<p className="helper">Perlu dilengkapi: {missing.join(", ")}.</p>}
-              <div className="configuration-actions"><button type="button"className="text-button" aria-expanded={overrides} disabled={busy} onClick={() => setOverrides(!overrides)}> {overrides ? "Tutup pengaturan" : "Ubah konfigurasi"}</button></div>
               {(overrides||missing.length>0)&&<div className="documentation-config-fields">
                 {(overrides||config.authFlow==="unknown")&&<label className="form-field"><span>Autentikasi *</span>
                   <select required aria-label="Autentikasi import" disabled={busy} value={config.authFlow==="b2b2c"?"":config.authFlow} onChange={event=>setConfig("authFlow",event.target.value)}>
@@ -118,11 +119,11 @@ export default function DocumentationImport({users,endpoint,service,api,reload,o
                     <option value="none">Tanpa autentikasi</option>
                   </select>
                 </label>}
-                {(overrides||!config.expectedHttpStatus)&&<label className="form-field"><span>Expected HTTP Status *</span>
+                {(overrides||!config.expectedHttpStatus)&&<label className="form-field field-compact"><span>Expected HTTP Status *</span>
                   <input required aria-label="Expected HTTP Status import" disabled={busy} type="number" min="100" max="599" value={config.expectedHttpStatus??""}
                     onChange={event=>setConfig("expectedHttpStatus",event.target.value?Number(event.target.value):null)}/>
                 </label>}
-                {overrides&&<label className="form-field"><span>Expected SNAP Response Code</span>
+                {overrides&&<label className="form-field field-compact"><span>Expected SNAP Response Code</span>
                   <input aria-label="Expected SNAP Response Code import" disabled={busy} inputMode="numeric" maxLength={7} value={config.expectedCode??""}
                     onChange={event=>setConfig("expectedCode",event.target.value||null)}/>
                 </label>}
@@ -139,7 +140,7 @@ export default function DocumentationImport({users,endpoint,service,api,reload,o
               {config.authFlow!=="none"&&<details className="documentation-details"><summary>Ekspektasi tes token negatif</summary>
                 <label className="documentation-confirmation"><input type="checkbox" disabled={busy} checked={!!config.negativeToken} onChange={event=>setConfig("negativeToken",event.target.checked?{expectedHttpStatus:401,expectedCode:null}:undefined)}/><span>Aktifkan tes token tidak valid</span></label>
                 {config.negativeToken&&<div className="documentation-config-fields">
-                  <label className="form-field"><span>Expected HTTP negatif</span><input aria-label="Expected HTTP negatif" disabled={busy} type="number" min="400" max="499" value={config.negativeToken.expectedHttpStatus??""} onChange={event=>setConfig("negativeToken",{expectedHttpStatus:event.target.value?Number(event.target.value):null,expectedCode:null})}/></label>
+                  <label className="form-field field-compact"><span>Expected HTTP negatif</span><input aria-label="Expected HTTP negatif" disabled={busy} type="number" min="400" max="499" value={config.negativeToken.expectedHttpStatus??""} onChange={event=>setConfig("negativeToken",{expectedHttpStatus:event.target.value?Number(event.target.value):null,expectedCode:null})}/></label>
                 </div>}
               </details>}
             </section>
@@ -164,10 +165,8 @@ export default function DocumentationImport({users,endpoint,service,api,reload,o
         </div>}
       </div>
       <footer className="modal-footer">
-        <button type="button" className="secondary-button" disabled={busy} onClick={onClose}>Batal</button>
-        <button type="button" className="primary-button" disabled={busy||!parsed||!confirmed} onClick={()=>void save()}>
-          {working==="saving"?<><span className="button-spinner" aria-hidden="true"/>Menyimpan…</>:"Simpan"}
-        </button>
+        <Button variant="secondary" disabled={busy} onClick={onClose}>Batal</Button>
+        <Button busy={working==="saving"} disabled={busy||!parsed||!confirmed} onClick={()=>void save()}>Simpan</Button>
       </footer>
     </section>
   </div>;
@@ -192,6 +191,6 @@ function ConfigurationEditor({draft,disabled,onApply}:{draft:string;disabled:boo
   return <><label className="form-field"><span>Konfigurasi endpoint (JSON)</span>
     <textarea className="code-editor" rows={12} spellCheck={false} disabled={disabled} value={text} onChange={event=>setText(event.target.value)}/>
   </label>{error&&<p className="field-error" role="alert">{error}</p>}
-    <button type="button" className="text-button" disabled={disabled||text===draft} onClick={apply}>Terapkan JSON</button>
+    <Button variant="text" disabled={disabled||text===draft} onClick={apply}>Terapkan JSON</Button>
   </>;
 }

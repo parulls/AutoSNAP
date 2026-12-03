@@ -23,11 +23,11 @@ function operationSpec(service: ApiServiceDocumentationData) {
   const path = endpoint.pathname.replace(/%7B/gi, "{").replace(/%7D/gi, "}").replace(/:([A-Za-z_]\w*)/g, "{$1}");
   const bodyType = service.body.mode === "json" ? "application/json" : "text/plain";
   return {
-    openapi: "3.1.0", info: { title: service.name, version: service.code },
+    openapi: "3.1.0", info: { title: service.name, version: "1.0" },
     ...(security && { components: { securitySchemes: { serviceAuth: security } }, security: [{ serviceAuth: [] }] }),
     servers: [{ url: endpoint.origin }],
     paths: { [path]: { [service.method.toLowerCase()]: {
-      summary: service.name, operationId: service.code, parameters,
+      summary: service.name, parameters,
       ...(service.body.mode !== "none" && { requestBody: { content: { [bodyType]: { example: service.body.mode === "json" && service.body.template ? JSON.parse(service.body.template) : service.body.template } } } }),
       responses: Object.fromEntries([...responses].map(([status, lines]) => [status, {
         description: lines.join("\n\n"),

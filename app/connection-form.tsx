@@ -2,6 +2,7 @@
 
 import { FormEvent, useState } from "react";
 import type { Item } from "./model";
+import Button from "./button";
 import PasswordInput from "./password-input";
 import UiIcon from "./ui-icon";
 import ModalBackButton from "./modal-back";
@@ -37,8 +38,10 @@ export default function ConnectionForm({client,environment,user,users=[],api,rel
       <div className="form-grid">
         <label className="form-field"><span>User SNAP *</span><select required value={form.userId} onChange={e=>set("userId",e.target.value)}><option value="">Pilih User SNAP</option>{users.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
         <label className="form-field"><span>Nama Dev Site Client *</span><input required maxLength={120} value={form.name} onChange={e=>set("name",e.target.value)}/></label>
-        {field("clientId","Client ID *")}
-        <label className="form-field"><span>CHANNEL-ID *</span><input required maxLength={5} value={form.channelId} onChange={e=>set("channelId",e.target.value)}/></label>
+        <div className="form-row-name-code">
+          {field("clientId","Client ID *")}
+          <label className="form-field"><span>CHANNEL-ID *</span><input required maxLength={5} value={form.channelId} onChange={e=>set("channelId",e.target.value)}/></label>
+        </div>
         <label className="form-field"><span>Sumber X-PARTNER-ID</span><select value={form.partnerIdSource} onChange={e=>set("partnerIdSource",e.target.value)}><option value="client_id">Mengikuti Client ID</option><option value="custom">Custom</option></select></label>
         {form.partnerIdSource==="custom"&&field("partnerId","X-PARTNER-ID *")}
       </div>
@@ -64,6 +67,6 @@ export default function ConnectionForm({client,environment,user,users=[],api,rel
       </div></details>
       <p className="helper form-footnote">* wajib diisi</p>
     </div>
-    <div className="modal-footer"><button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Batal</button><button className="primary-button" disabled={busy}>{busy?"Menyimpan...":"Simpan"}</button></div>
+    <div className="modal-footer"><Button variant="secondary" onClick={onClose} disabled={busy}>Batal</Button><Button type="submit" busy={busy}>Simpan</Button></div>
   </form></div>;
 }

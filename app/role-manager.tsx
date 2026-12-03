@@ -11,19 +11,19 @@ import UiIcon from "./ui-icon";
 import ModalBackButton from "./modal-back";
 
 type Role = { id: string; name: string; description: string; system: boolean; privileges: string[]; serviceIds: string[]; allServices: boolean };
-type ServiceOption = { id: string; name: string; method: string; active: boolean };
+type ServiceOption = { id: string; name: string; method: string | null };
 
 function RoleDetail({ role, services, onClose }: { role: Role; services: ServiceOption[]; onClose: () => void }) {
   const menus = role.privileges.map(key => privilegeOptions.find(item => item.key === key)?.label ?? key);
   const serviceLines = role.allServices
-    ? [{ key: "all", label: "Semua service" }]
+    ? [{ key: "all", label: "Semua service dan Function" }]
     : role.privileges.includes("api_workspace")
       ? (role.serviceIds.length
         ? role.serviceIds.map(id => {
           const item = services.find(service => service.id === id);
-          return { key: id, label: item ? `${item.method} ${item.name}${item.active ? "" : " · Nonaktif"}` : "Service tidak tersedia" };
+          return { key: id, label: item ? `${item.method ?? "Function"} ${item.name}` : "Entri tidak tersedia" };
         })
-        : [{ key: "none", label: "Tidak ada service" }])
+        : [{ key: "none", label: "Belum ada entri" }])
       : [{ key: "unused", label: "Peran ini tidak memakai API Workspace" }];
   return <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="card edit-modal" role="dialog" aria-modal="true" aria-labelledby="role-detail-title" onClick={event => event.stopPropagation()}>
@@ -43,7 +43,7 @@ function RoleDetail({ role, services, onClose }: { role: Role; services: Service
           </dl>
         </section>
       </div>
-      <div className="modal-footer"><button type="button" className="primary-button" onClick={onClose}>Tutup</button></div>
+      <div className="modal-footer"><Button variant="secondary" onClick={onClose}>Tutup</Button></div>
     </div>
   </div>;
 }
@@ -207,8 +207,8 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
         </label>
         <PageSizeSelect pageSize={pageSize} busy={loading || refreshing} onPageSizeChange={size => { setPage(1); setPageSize(size); }} />
         <div className="toolbar-actions">
-          <IconButton action="refresh" disabled={refreshing || loading || busy} onClick={() => void refresh()} title={refreshing ? "Memuat..." : "Refresh"} aria-label={refreshing ? "Memuat" : "Refresh"} />
-          {isAdmin && <IconButton action="add" tone="primary" disabled={busy || refreshing || loading || atRoleLimit} label="Tambah peran" title={atRoleLimit ? "Maksimal lima peran" : "Tambah peran"} aria-label="Tambah peran" onClick={() => open("new")} />}
+          <IconButton action="refresh" busy={refreshing} disabled={refreshing || loading || busy} onClick={() => void refresh()} label={refreshing ? "Memuat..." : "Refresh"} />
+          {isAdmin && <IconButton action="add" disabled={busy || refreshing || loading || atRoleLimit} label="Tambah peran" title={atRoleLimit ? "Maksimal lima peran" : "Tambah peran"} onClick={() => open("new")} />}
         </div>
       </div>}
     >
@@ -217,9 +217,9 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
         <td>{role.privileges.length}</td>
         <td>{role.allServices ? "Semua" : role.serviceIds.length}</td>
         <td><div className="inline-actions">
-          <IconButton action="detail" disabled={busy} onClick={() => { setSelectedServices([]); setDetail(role); }} />
-          {isAdmin && <IconButton action="edit" disabled={busy} onClick={() => open(role)} />}
-          {isAdmin && !role.system && <IconButton action="delete" tone="danger" disabled={busy} onClick={() => setPending(role)} />}
+          <IconButton action="detail" size="sm" disabled={busy} onClick={() => { setSelectedServices([]); setDetail(role); }} />
+          {isAdmin && <IconButton action="edit" size="sm" disabled={busy} onClick={() => open(role)} />}
+          {isAdmin && !role.system && <IconButton action="delete" size="sm" disabled={busy} onClick={() => setPending(role)} />}
         </div></td>
       </tr>)}
     </DataTable>
@@ -237,18 +237,18 @@ export default function RoleManager({ api, isAdmin, setNotice }: { api: Api; isA
         <fieldset className="privilege-field"><legend>Menu</legend><div className="privilege-options">
           {privilegeOptions.map(item => <label key={item.key}><input type="checkbox" checked={form.privileges.includes(item.key)} disabled={!!locked || (item.key === "api_workspace" && form.serviceIds.length > 0)} onChange={() => togglePrivilege(item.key)} /><span>{item.label}</span></label>)}
         </div></fieldset>
-        <fieldset className="privilege-field"><legend>Service API</legend>
-          {locked ? <p className="helper">Admin dapat menguji seluruh service.</p> : <><label className="form-field"><span>Cari service untuk peran</span><input type="search" value={serviceSearch} onChange={event=>{setServiceSearch(event.target.value);setServicePage(1);}} /></label>
-          <small>{form.serviceIds.length} service dipilih</small><div className="privilege-options service-access-options">
-            {services.map(item => <label key={item.id}><input type="checkbox" checked={form.serviceIds.includes(item.id)} onChange={() => toggleService(item.id)} /><span>{item.method} {item.name}{item.active ? "" : " · Nonaktif"}</span></label>)}
-            {!services.length && <span>Service tidak ditemukan.</span>}
+        <fieldset className="privilege-field"><legend>Service dan Function</legend>
+          {locked ? <p className="helper">Admin dapat menjalankan seluruh service dan Function.</p> : <><label className="form-field"><span>Cari service atau Function untuk peran</span><input type="search" value={serviceSearch} onChange={event=>{setServiceSearch(event.target.value);setServicePage(1);}} /></label>
+          <small>{form.serviceIds.length} entri dipilih</small><div className="privilege-options service-access-options">
+            {services.map(item => <label key={item.id}><input type="checkbox" checked={form.serviceIds.includes(item.id)} onChange={() => toggleService(item.id)} /><span>{item.method ?? "Function"} {item.name}</span></label>)}
+            {!services.length && <span>Entri tidak ditemukan.</span>}
           </div><PaginationBar page={servicePage} pageSize={20} total={serviceTotal} onPageChange={setServicePage}/></>}
         </fieldset>
         <p className="helper form-footnote">* wajib diisi</p>
       </div>
-      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={() => setEditing(null)}>Batal</button><Button type="submit" busy={busy}>Simpan</Button></div>
+      <div className="modal-footer"><Button variant="secondary" disabled={busy} onClick={() => setEditing(null)}>Batal</Button><Button type="submit" busy={busy}>Simpan</Button></div>
     </form></div>}
 
-    {pending && <div className="modal-backdrop confirm"><div className="card edit-modal modal-md" role="dialog" aria-modal="true"><div className="modal-header"><ModalBackButton onClick={() => setPending(null)} /><div><h2>Konfirmasi Hapus</h2><p>{pending.name}</p></div><button type="button" className="close-button" aria-label="Tutup" onClick={() => setPending(null)}><UiIcon name="close" /></button></div><div className="modal-body"><p>Hapus peran {pending.name}?</p></div><div className="modal-footer"><button type="button" className="secondary-button" onClick={() => setPending(null)}>Batal</button><button type="button" className="danger-button" disabled={busy} onClick={() => void remove(pending)}>Konfirmasi</button></div></div></div>}
+    {pending && <div className="modal-backdrop confirm"><div className="card edit-modal modal-md" role="dialog" aria-modal="true"><div className="modal-header"><ModalBackButton onClick={() => setPending(null)} /><div><h2>Konfirmasi Hapus</h2><p>{pending.name}</p></div><button type="button" className="close-button" aria-label="Tutup" onClick={() => setPending(null)}><UiIcon name="close" /></button></div><div className="modal-body"><p>Hapus peran {pending.name}?</p></div><div className="modal-footer"><Button variant="secondary" disabled={busy} onClick={() => setPending(null)}>Batal</Button><Button variant="danger" busy={busy} onClick={() => void remove(pending)}>Konfirmasi</Button></div></div></div>}
   </>;
 }

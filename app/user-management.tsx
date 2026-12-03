@@ -177,7 +177,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
       </div>
       {panel === "roles" ? <RoleManager api={api} isAdmin={isAdmin} setNotice={setNotice} /> : <>
 
-      {roleError && <p role="alert">{roleError} <button type="button" className="text-button" onClick={()=>setListToken(token=>token+1)}>Muat ulang peran</button></p>}
+      {roleError && <p role="alert">{roleError} <Button variant="text" onClick={()=>setListToken(token=>token+1)}>Muat ulang peran</Button></p>}
       <DataTable
         columns={["USER", "EMAIL", "ROLE", "STATUS", "AKSI"]}
         busy={listBusy}
@@ -207,8 +207,8 @@ export default function UserManagement({ state, api, reload, setError, setNotice
             </label>
             <PageSizeSelect pageSize={pageSize} busy={listBusy || refreshing} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
             <div className="toolbar-actions">
-              <IconButton action="refresh" disabled={refreshing || listBusy || busy} onClick={() => void refreshPage()} title={refreshing ? "Memuat..." : "Refresh"} aria-label={refreshing ? "Memuat" : "Refresh"} />
-              {canCreate && <IconButton action="add" tone="primary" disabled={busy || refreshing} onClick={() => open("new")} label="Tambah Akun" title="Tambah Akun" aria-label="Tambah Akun" />}
+              <IconButton action="refresh" busy={refreshing} disabled={refreshing || listBusy || busy} onClick={() => void refreshPage()} label={refreshing ? "Memuat..." : "Refresh"} />
+              {canCreate && <IconButton action="add" disabled={busy || refreshing} onClick={() => open("new")} label="Tambah Akun" />}
             </div>
           </div>
         }
@@ -225,14 +225,14 @@ export default function UserManagement({ state, api, reload, setError, setNotice
             <td><span className={`status-badge ${user.active ? "passed" : "skipped"}`}>{user.active ? "Aktif" : "Menunggu aktivasi / nonaktif"}</span></td>
             <td>
               <div className="inline-actions">
-                <IconButton action="detail" disabled={busy} onClick={() => { setInsight(null); setInsightError(""); setDetail(user); }} />
-                {(canUpdate || user.id === state.user?.id) && <IconButton action="edit" disabled={busy} onClick={() => open(user)} />}
-                {(canUpdate || user.id === state.user?.id) && <IconButton action="password" disabled={busy} onClick={() => open(user, true)} />}
+                <IconButton action="detail" size="sm" disabled={busy} onClick={() => { setInsight(null); setInsightError(""); setDetail(user); }} />
+                {(canUpdate || user.id === state.user?.id) && <IconButton action="edit" size="sm" disabled={busy} onClick={() => open(user)} />}
+                {(canUpdate || user.id === state.user?.id) && <IconButton action="password" size="sm" disabled={busy} onClick={() => open(user, true)} />}
                 {canUpdate && isAdmin && user.id !== state.user?.id && (
-                  <IconButton action={user.active ? "disable" : "enable"} tone={user.active ? "danger" : "success"} disabled={busy} onClick={() => setPendingStatus(user)} />
+                  <IconButton action={user.active ? "disable" : "enable"} size="sm" tone={user.active ? "danger" : "success"} disabled={busy} onClick={() => setPendingStatus(user)} />
                 )}
                 {canDelete && user.id !== state.user?.id && (
-                  <IconButton action="delete" tone="danger" disabled={busy} onClick={() => setPendingDelete(user)} />
+                  <IconButton action="delete" size="sm" disabled={busy} onClick={() => setPendingDelete(user)} />
                 )}
               </div>
             </td>
@@ -263,10 +263,12 @@ export default function UserManagement({ state, api, reload, setError, setNotice
               {!insight && !insightError && <p className="helper">Memuat aktivitas akun…</p>}
               {insight && <AccountInsight insight={insight} onRevoke={detail.id === state.user?.id ? undefined : () => setPendingRevoke(true)} busy={busy} />}
             </div>
-            <div className="modal-footer">
-              {(canUpdate || detail.id === state.user?.id) && <IconButton action="edit" onClick={() => open(detail)} />}
-              {(canUpdate || detail.id === state.user?.id) && <IconButton action="password" onClick={() => open(detail, true)} />}
-              <button type="button" className="primary-button" onClick={() => setDetail(null)}>Tutup</button>
+            <div className="modal-footer modal-footer-spread">
+              <div className="inline-actions">
+                {(canUpdate || detail.id === state.user?.id) && <IconButton action="edit" onClick={() => open(detail)} />}
+                {(canUpdate || detail.id === state.user?.id) && <IconButton action="password" onClick={() => open(detail, true)} />}
+              </div>
+              <Button variant="secondary" onClick={() => setDetail(null)}>Tutup</Button>
             </div>
           </div>
         </div>
@@ -304,7 +306,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
             </div>
             <div className="modal-body"><p>Hapus akun {pendingDelete.username}? Tindakan ini tidak dapat dibatalkan.</p></div>
             <div className="modal-footer">
-              <button type="button" className="secondary-button" disabled={busy} onClick={() => setPendingDelete(null)}>Batal</button>
+              <Button variant="secondary" disabled={busy} onClick={() => setPendingDelete(null)}>Batal</Button>
               <Button variant="danger" busy={busy} onClick={() => void change(pendingDelete, "delete")}>Konfirmasi</Button>
             </div>
           </div>
@@ -336,7 +338,7 @@ export default function UserManagement({ state, api, reload, setError, setNotice
               <p className="helper form-footnote">* wajib diisi</p>
             </div>
             <div className="modal-footer">
-              <button type="button" className="secondary-button" disabled={busy} onClick={() => { setTarget(null); setModalError(""); }}>Batal</button>
+              <Button variant="secondary" disabled={busy} onClick={() => { setTarget(null); setModalError(""); }}>Batal</Button>
               <Button type="submit" busy={busy} disabled={target==="new"&&!assignableRoles.length}>Simpan</Button>
             </div>
           </form>
@@ -378,7 +380,7 @@ function AccountInsight({ insight, onRevoke, busy }: { insight: Record<string, u
       {services.length > 0 ? <ul className="insight-services">{services.map(item => <li key={`${item.mode}-${item.name}`}>{item.name} <small>{modeLabel(String(item.mode ?? ""))} · {item.total}</small></li>)}</ul> : <p className="helper">Belum ada pengujian tercatat untuk akun ini.</p>}
     </section>
     <section>
-      <div className="section-header"><div><h3>Sesi yang masih masuk</h3><p>{sessions.length ? `${sessions.length} sesi aktif` : "Tidak ada sesi aktif."}</p></div>{onRevoke && sessions.length > 0 && <button type="button" className="danger-button" disabled={busy} onClick={onRevoke}>{busy ? "Mengakhiri…" : "Akhiri sesi"}</button>}</div>
+      <div className="section-header"><div><h3>Sesi yang masih masuk</h3><p>{sessions.length ? `${sessions.length} sesi aktif` : "Tidak ada sesi aktif."}</p></div>{onRevoke && sessions.length > 0 && <Button variant="danger" size="sm" busy={busy} onClick={onRevoke}>Akhiri sesi</Button>}</div>
       {sessions.length > 0 && <ul className="insight-services">{sessions.map(item => <li key={item.expiresAt}>Berlaku sampai {item.expiresAt ? new Date(item.expiresAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "-"}</li>)}</ul>}
     </section>
     <section>

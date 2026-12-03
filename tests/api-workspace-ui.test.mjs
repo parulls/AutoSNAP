@@ -25,7 +25,7 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
     for (let i = 0; i < 50; i++) { try { if ((await fetch(base)).ok) { ready = true; break; } } catch {} await new Promise(resolve => setTimeout(resolve, 150)); }
     assert.ok(ready);
     const scenario = { id: "inactive", values: {}, configuredValueIds: ["legacy:authorization"], kind: "negative", name: "Account inactive", description: "Gunakan rekening yang ditutup.", httpStatus: 403, code: "4031105", message: "Account Inactive" };
-    const service = { id: "balance", name: "Balance Inquiry", code: "balance", method: "POST", endpoint: "https://example.test/balance", active: true, headers: [], headerDefinitions: [{ id: "legacy:authorization", name: "Authorization", sensitive: true }], parameters: [{ name: "channel", in: "query", editable: true, dataType: "string", defaultValue: "web" }], body: { mode: "json", template: "{}", editable: true }, authType: "none", scripts: [], response: { scenarios: [scenario] } };
+    const service = { id: "balance", name: "Balance Inquiry", code: "balance", method: "POST", endpoint: "https://example.test/balance", active: true, headers: [], headerDefinitions: [{ id: "legacy:authorization", name: "Authorization", sensitive: true, visible: true, required: false }, { id: "legacy:x-signature", name: "X-SIGNATURE", sensitive: true, visible: true, required: false }, { id: "legacy:x-timestamp", name: "X-TIMESTAMP", visible: true, required: true }, { id: "legacy:x-hidden-partner", name: "X-HIDDEN-PARTNER", visible: false, required: false }], parameters: [{ name: "channel", in: "query", editable: true, dataType: "string", defaultValue: "web" }], body: { mode: "json", template: "{}", editable: true }, authType: "none", scripts: [], response: { scenarios: [scenario] } };
     const endpoint = { id: "endpoint", kind: "endpoint", name: "Endpoint contoh", data: { method: "POST", path: "/contoh" } };
     const linked = { id: "operation", kind: "service", parentId: "endpoint", name: "Operasi contoh", data: {
       config: { version: 1, sourceUrl: "https://example.test/docs", parameters: [{ name: "X-Test", in: "header" }], requestSchema: { type: "object", required: ["accountNumber"], properties: { accountNumber: { type: "string", description: "Nomor rekening tujuan" } } }, responses: { "401": { description: "Unauthorized" } } } } };
@@ -34,7 +34,7 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
     const siteClient = { id: "site-client", kind: "client", name: "Client uji", data: { clientId: "test-client" } };
     let connectionPayload;
     let submitted;
-    let savedService;
+    let savedService, savedFunction, functionInputs;
     browser = await chromium.launch({ executablePath: chrome, headless: true });
     const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
     const errors = [];
@@ -45,9 +45,24 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
       if (!input.action) data = { user: { id: "operator", username: "qa", role: "admin", privileges: ["master_data", "api_workspace"] }, records: [endpoint, linked, owner, site, siteClient], runs: [], scenarios: [], operators: [] };
       if (input.action === "listMasterData") data = { items: input.kind === "endpoint" ? [endpoint] : input.kind === "dev_site" ? [site] : [], total: input.kind === "endpoint" ? 1 : 0, page: 1, pageSize: 20 };
       if (input.action === "saveConnection") connectionPayload = input;
-      if (input.action === "workspaceAdminList") data = { services: savedService ? [{ ...savedService, id: "created-service" }] : [] };
-      if (input.action === "workspaceAdminSave") { savedService = input; data = { ok: true, id: "created-service" }; }
-      if (input.action === "workspaceCatalog") data = { services: [service] };
+      if (input.action === "workspaceAdminList") {
+        const all = [...(savedService ? [{ ...savedService, id: "created-service" }] : []), ...(savedFunction ? [savedFunction] : [])];
+        data = { services: input.entryType ? all.filter(item => item.entryType === input.entryType) : all };
+      }
+      if (input.action === "workspaceAdminSave") {
+        if (input.entryType === "function") {
+          const parameters = input.functionDefinition.parameters.map(p => ({ ...p, configured: !!p.value, visible: p.visible !== false, required: !!p.required,
+            type: p.name === "privateKeyPem" ? "secret" : p.name === "xTimestamp" ? "timestamp" : "text" }));
+          savedFunction = { ...input, id: "test-function", updatedAt: "v1", functionDefinition: { ...input.functionDefinition, parameters } };
+        } else savedService = input;
+        data = { ok: true, id: "created-service" };
+      }
+      if (input.action === "workspaceCatalog") data = { services: [service], functions: savedFunction ? [{ ...savedFunction,
+        functionDefinition: {
+          description: savedFunction.functionDefinition.description,
+          parameters: savedFunction.functionDefinition.parameters.map(({ name, type, configured, visible, required, value }) => ({ name, type, configured, visible, required, ...(visible !== false && type !== "secret" && value ? { value } : {}) })),
+        } }] : [] };
+      if (input.action === "workspaceFunctionRun") { functionInputs = input.values; data = { value: { "X-SIGNATURE": "test-signature" } }; }
       if (input.action === "getHistory") data = history;
       if (input.action === "workspaceExecute") {
         submitted = input;
@@ -103,13 +118,63 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
     await endpointDialog.getByText(/Unauthorized/).waitFor();
     await page.setViewportSize({ width: 1100, height: 800 });
     await page.keyboard.press("Escape");
-    await page.getByRole("tab", { name: "Service API Workspace", exact: true }).click();
-    await page.getByRole("button", { name: "Impor Postman", exact: true }).click();
-    const importer = page.getByRole("dialog", { name: "Impor Postman" });
-    assert.equal(await importer.locator('input[type="file"]').count(), 1);
-    await importer.getByRole("button", { name: "Batal" }).click();
-    await page.getByRole("button", { name: "Tambah service", exact: true }).click();
+    await page.getByRole("tab", { name: "API Workspace", exact: true }).click();
+    assert.equal(await page.getByRole("button", { name: "Impor Postman", exact: true }).count(), 0);
+    const addEntry = page.getByRole("button", { name: "Tambah entri API Workspace", exact: true });
+    const picker = page.getByRole("dialog", { name: "Pilih jenis entri" });
+    assert.equal(await addEntry.innerText(), "");
+    await addEntry.click();
+    assert.equal(await picker.getByRole("textbox").count(), 0);
+    await page.keyboard.press("Escape");
+    await picker.waitFor({ state: "hidden" });
+    assert.equal(savedService, undefined);
+    assert.equal(savedFunction, undefined);
+    await addEntry.click();
+    await picker.getByRole("button", { name: "Function JavaScript" }).click();
+    const fnDialog = page.getByRole("dialog", { name: "Tambah Function" });
+    assert.equal(await page.getByRole("dialog").count(), 1);
+    await fnDialog.getByLabel("Nama Function *").fill("Signature token");
+    await fnDialog.getByLabel("Deskripsi", { exact: true }).fill("Menghitung X-SIGNATURE untuk Access Token B2B.");
+    assert.equal(await fnDialog.getByRole("combobox").count(), 0);
+    assert.equal(await fnDialog.getByLabel("Nama parameter", { exact: true }).count(), 0);
+    for (const [paramName, paramValue, hide, req] of [["privateKeyPem", "", false, true], ["clientKey", "user-key", true, true], ["xTimestamp", "", false, true], ["encoding", "base64", true, false]]) {
+      await fnDialog.getByRole("button", { name: "Tambah parameter", exact: true }).click();
+      await fnDialog.getByLabel("Nama parameter", { exact: true }).last().fill(paramName);
+      if (paramValue) await fnDialog.getByLabel("Nilai", { exact: true }).last().fill(paramValue);
+      if (req) await fnDialog.locator(".required-toggle").last().click();
+      if (hide) await fnDialog.locator(".visibility-icon-toggle").last().click();
+    }
+    await page.setViewportSize({ width: 390, height: 800 });
+    assert.equal(await fnDialog.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth + 1), true);
+    await fnDialog.getByRole("tab", { name: "Body Function" }).click();
+    await fnDialog.getByText(/Parameter tersedia: .*encoding/).waitFor();
+    assert.ok((await fnDialog.locator(".code-editor-gutter span").count()) >= 12);
+    await fnDialog.getByLabel("Body JavaScript").fill('return { "X-SIGNATURE": crypto.sign("RSA-SHA256", privateKeyPem, clientKey + "|" + xTimestamp, encoding) };');
+    await page.setViewportSize({ width: 1100, height: 800 });
+    assert.match(await fnDialog.getByLabel("Body JavaScript").inputValue(), /crypto\.sign/);
+    await fnDialog.getByRole("button", { name: "Simpan" }).click();
+    await fnDialog.waitFor({ state: "hidden" });
+    assert.equal(savedFunction.functionDefinition.description, "Menghitung X-SIGNATURE untuk Access Token B2B.");
+    assert.deepEqual(savedFunction.functionDefinition.parameters.map(p => p.visible), [true, false, true, false]);
+    assert.deepEqual(savedFunction.functionDefinition.parameters.map(p => p.required), [true, true, true, false]);
+    await page.getByRole("button", { name: "Detail Signature token" }).click();
+    const detailFn = page.getByRole("dialog", { name: "Signature token" });
+    await detailFn.getByText("Menghitung X-SIGNATURE untuk Access Token B2B.", { exact: true }).waitFor();
+    await detailFn.getByText("Wajib", { exact: true }).first().waitFor();
+    await detailFn.getByText("Tampil", { exact: true }).first().waitFor();
+    await detailFn.getByText("Sembunyi", { exact: true }).first().waitFor();
+    await detailFn.getByRole("button", { name: "Selesai" }).click();
+    await detailFn.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "Edit Signature token" }).click();
+    const editFunction = page.getByRole("dialog", { name: "Edit Function" });
+    assert.equal(await editFunction.getByLabel("Deskripsi", { exact: true }).inputValue(), "Menghitung X-SIGNATURE untuk Access Token B2B.");
+    assert.equal(await editFunction.getByLabel("Nama parameter", { exact: true }).count(), 4);
+    assert.equal(await editFunction.getByLabel("Nilai", { exact: true }).last().inputValue(), "base64");
+    await editFunction.getByRole("button", { name: "Batal" }).click();
+    await addEntry.click();
+    await picker.getByRole("button", { name: "Service HTTP" }).click();
     const editor = page.getByRole("dialog", { name: "Service baru" });
+    assert.equal(await page.getByRole("dialog").count(), 1);
     assert.deepEqual(await editor.getByRole("tab").allTextContents(), ["Request Header", "Request Body", "Skenario"]);
     assert.equal(await editor.getByRole("textbox", { name: /^(Kategori|Deskripsi)$/ }).count(), 0);
     await editor.getByRole("tab", { name: "Request Body" }).click();
@@ -118,10 +183,13 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
     assert.equal(await editor.getByText(/Field wajib|Field identitas/i).count(), 0);
     await editor.getByRole("tab", { name: "Request Header" }).click();
     await editor.getByLabel("Nama *", { exact: true }).fill("Balance Inquiry");
-    await editor.getByLabel("Kode *", { exact: true }).fill("balance");
+    assert.equal(await editor.getByLabel(/^(Kode|Aktif)/).count(), 0);
     await editor.getByLabel("Endpoint *", { exact: true }).fill("https://example.test/balance");
     await editor.getByRole("button", { name: "Tambah parameter", exact: true }).click();
     await editor.getByLabel("Nama parameter", { exact: true }).fill("Authorization");
+    await editor.getByRole("button", { name: "Tambah parameter", exact: true }).click();
+    await editor.getByLabel("Nama parameter", { exact: true }).last().fill("X-INTERNAL-KEY");
+    await editor.locator(".visibility-icon-toggle").last().click();
     await editor.getByRole("tab", { name: "Skenario", exact: true }).click();
     await editor.getByRole("button", { name: "Tambah skenario", exact: true }).click();
     const scenarioDialog = page.getByRole("dialog", { name: "Tambah skenario" });
@@ -142,11 +210,22 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
     await scenarioDialog.waitFor({ state: "hidden" });
     await editor.getByRole("button", { name: "Simpan", exact: true }).click();
     await editor.waitFor({ state: "hidden" });
+    assert.equal(savedService.entryType, "service");
+    assert.equal(savedFunction.entryType, "function");
+    assert.equal(savedService.functionDefinition, undefined);
+    assert.equal(savedFunction.config, undefined);
     assert.equal(savedService.config.headers[0].name, "Authorization");
+    assert.equal(savedService.config.headers[0].visible, true);
+    assert.equal(savedService.config.headers[1].name, "X-INTERNAL-KEY");
+    assert.equal(savedService.config.headers[1].visible, false);
     assert.equal(savedService.config.response.scenarios[0].name, scenario.name);
     assert.equal(savedService.config.response.scenarios[0].httpStatus, 403);
     assert.equal(savedService.config.auth, undefined);
     await page.setViewportSize({ width: 1100, height: 800 });
+    await page.getByLabel("Filter jenis entri").selectOption("function");
+    await page.getByRole("cell", { name: "Balance Inquiry", exact: true }).waitFor({ state: "hidden" });
+    await page.getByRole("cell", { name: "Signature token", exact: true }).waitFor();
+    await page.getByLabel("Filter jenis entri").selectOption("");
     await page.getByRole("button", { name: "Edit Balance Inquiry", exact: true }).click();
     const edit = page.getByRole("dialog", { name: "Edit service" });
     await edit.getByRole("tab", { name: "Request Body" }).click();
@@ -163,6 +242,36 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
     }
     await provider.getByRole("button", { name: "Batal", exact: true }).click();
     await nav.getByRole("button", { name: "API Workspace", exact: true }).click();
+    // Catalog groups are collapsed by default; expand Function group to pick Signature token.
+    assert.equal(await page.getByRole("button", { name: /Function Signature token/ }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: /POST Balance Inquiry/ }).count(), 0);
+    await page.getByRole("button", { name: /Function/ }).first().click();
+    await page.getByRole("button", { name: /Function Signature token/ }).click();
+    await page.getByText("Menghitung X-SIGNATURE untuk Access Token B2B.", { exact: true }).waitFor();
+    const keyInput = page.getByLabel("privateKeyPem *", { exact: true });
+    const keyLabelBox = await page.locator("label", { hasText: "privateKeyPem *" }).boundingBox();
+    const keyInputBox = await keyInput.boundingBox();
+    assert.ok(keyLabelBox && keyInputBox && keyLabelBox.x + keyLabelBox.width <= keyInputBox.x + 2, "Key label should sit to the left of its input");
+    await keyInput.fill("test-only-key");
+    assert.equal(await page.getByLabel("clientKey", { exact: true }).count(), 0);
+    assert.equal(await page.getByLabel("encoding", { exact: true }).count(), 0);
+    await page.getByRole("button", { name: "Jalankan Function" }).click();
+    await page.getByRole("alert").filter({ hasText: /Parameter wajib \(xTimestamp\) belum diisi/ }).waitFor();
+    assert.equal(functionInputs, undefined);
+    const manualStamp = "2026-12-02T12:00:00+07:00";
+    await page.getByLabel("xTimestamp *", { exact: true }).fill(manualStamp);
+    await page.getByRole("button", { name: "Jalankan Function" }).click();
+    await page.getByRole("button", { name: "Salin hasil" }).waitFor();
+    // Response JSON appears above the Key/Tipe/Value/Aksi table, without timestamp or log sections.
+    await page.getByRole("textbox", { name: "Response JSON", exact: true }).waitFor();
+    assert.equal(await page.getByText(/Log eksekusi/).count(), 0);
+    assert.equal(await page.getByText(/Parameter Timestamp/).count(), 0);
+    assert.deepEqual(functionInputs, { privateKeyPem: "test-only-key", xTimestamp: manualStamp });
+    assert.equal(await page.getByLabel("privateKeyPem *", { exact: true }).inputValue(), "");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(base).origin });
+    await page.getByRole("button", { name: "Salin X-SIGNATURE", exact: true }).click();
+    const copiedSignature = await page.evaluate(() => navigator.clipboard.readText());
+    assert.equal(copiedSignature, "test-signature");
     const search = page.getByRole("searchbox", { name: "Cari service" });
     assert.equal(await search.inputValue(), "");
     assert.equal(await search.evaluate(input => input.readOnly), true);
@@ -172,13 +281,14 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     assert.equal(await search.inputValue(), "");
-    await page.getByRole("button", { name: /POST Balance Inquiry/ }).waitFor();
     await search.click();
     await search.fill("unknown");
     await page.getByText("Tidak ada service yang cocok dengan filter.").waitFor();
     await search.fill("Balance");
     await page.getByRole("button", { name: /POST Balance Inquiry/ }).click();
     assert.equal(await search.inputValue(), "Balance");
+    // Previous Function result must NOT clutter the Service HTTP request view.
+    assert.equal(await page.getByRole("region", { name: "Hasil Function" }).count(), 0);
     await page.getByRole("button", { name: "Dokumentasi" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("tab", { name: "Swagger UI" }).click();
@@ -189,6 +299,13 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
     await dialog.getByRole("button", { name: "Gunakan skenario", exact: true }).click();
     await page.locator(".scenario-panel-toggle", { hasText: "Account inactive" }).waitFor();
     assert.equal(await page.getByRole("tab", { name: "Authorization", exact: true }).count(), 0);
+    assert.equal(await page.getByLabel("X-HIDDEN-PARTNER", { exact: true }).count(), 0);
+    // Missing required header must show alert and block execution.
+    await page.getByRole("button", { name: "Jalankan Account inactive", exact: true }).click();
+    await page.getByRole("alert").filter({ hasText: /Header wajib \(X-TIMESTAMP\) belum diisi/ }).waitFor();
+    assert.equal(submitted, undefined);
+    await page.getByLabel("X-SIGNATURE", { exact: true }).fill(copiedSignature);
+    await page.getByLabel("X-TIMESTAMP", { exact: true }).fill(manualStamp);
     await page.getByText(/Untuk Bearer, isi Bearer/).waitFor();
     assert.equal(await page.getByLabel("Authorization", { exact: true }).getAttribute("placeholder"), "Rahasia tersimpan");
     await page.getByLabel("Authorization", { exact: true }).fill("Bearer dummy-browser");
@@ -198,24 +315,26 @@ test("service editor, conditional signing fields, Swagger UI and scenario execut
     await page.getByRole("tab", { name: "Request", exact: true }).click();
     assert.equal(await page.getByLabel("Body Account inactive").inputValue(), '{"accountNo":"example"}');
     await page.getByRole("button", { name: "Jalankan Account inactive", exact: true }).click();
-    await page.getByRole("tab", { name: "Response Header", exact: true }).waitFor();
+    await page.getByRole("tab", { name: "Response Body", exact: true }).waitFor();
+    assert.match(await page.locator(".workspace-response-body").last().innerText(), /4031105/);
+    await page.getByRole("button", { name: "Salin responseCode", exact: true }).waitFor();
+    await page.getByRole("tab", { name: "Response Header", exact: true }).click();
     await page.getByRole("cell", { name: "x-correlation-id", exact: true }).waitFor();
     await page.getByRole("cell", { name: "request-1", exact: true }).waitFor();
     await page.locator(".scenario-result").getByText("PASSED", { exact: true }).waitFor();
     await page.getByText("24 ms", { exact: true }).waitFor();
     await page.getByText("38 B", { exact: true }).waitFor();
     assert.equal(submitted.scenarioId, "inactive");
-    assert.deepEqual(submitted.headerOverrides, { "legacy:authorization": "Bearer dummy-browser" });
+    assert.deepEqual(submitted.headerOverrides, { "legacy:authorization": "Bearer dummy-browser", "legacy:x-signature": copiedSignature, "legacy:x-timestamp": manualStamp });
     assert.deepEqual(submitted.params, { channel: "mobile" });
     assert.equal(submitted.body, '{"accountNo":"example"}');
-    await page.getByRole("tab", { name: "Response Body", exact: true }).click();
-    assert.match(await page.locator(".workspace-response-body").last().innerText(), /4031105/);
     assert.equal(await page.getByText("Request selesai", { exact: true }).count(), 0);
     await page.getByRole("button", { name: "Reset ke nilai bawaan Account inactive" }).click();
     await page.getByRole("button", { name: "Kosongkan untuk request ini" }).click();
+    await page.getByLabel("X-TIMESTAMP", { exact: true }).fill(manualStamp);
     const sentClear = page.waitForRequest(request => request.url().endsWith("/api/autosnap") && request.postDataJSON()?.action === "workspaceExecute");
     await page.getByRole("button", { name: "Jalankan Account inactive" }).click();
-    assert.deepEqual((await sentClear).postDataJSON().headerOverrides, { "legacy:authorization": "" });
+    assert.deepEqual((await sentClear).postDataJSON().headerOverrides, { "legacy:authorization": "", "legacy:x-timestamp": manualStamp });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
     assert.deepEqual(errors, []);

@@ -4,7 +4,7 @@ import { hmacSignature, redact, rsaSignature } from "./security";
 export type SignatureMode="FUNCTION"|"HIT_API"|"NONE";
 export type TimestampConfig={offsetMinutes:number;includeMillis:boolean};
 
-const PRIVATE_HOST=/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|169\.254\.|::1|fc|fd)/i;
+const PRIVATE_HOST=/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.|169\.254\.|::1$|::$|::ffff:|fc|fd|fe80)/i;
 
 export function normalizeSignatureMode(raw:unknown):SignatureMode{
   const value=String(raw??"FUNCTION").toUpperCase();
@@ -24,14 +24,12 @@ export function isoTimestamp(config:TimestampConfig,at=new Date()){
   return `${y}-${m}-${d}T${hh}:${mm}:${ss}${ms}${sign}${oh}:${om}`;
 }
 
-/** Bank Sumut menolak X-TIMESTAMP yang tidak di depan jam server. Pengujian positif memakai minimal sekarang + 2 menit, sama seperti skrip Postman mereka. */
+/** Pengujian positif otomatis memakai sekarang + 2 menit agar aman dari selisih jam server; input manual pengguna tidak pernah ditimpa diam-diam. */
 export function ensureFutureTimestamp(config:TimestampConfig,requested:string|undefined,testType:"positive"|"negative",at=new Date()){
-  const ahead=isoTimestamp(config,new Date(at.getTime()+2*60_000));
-  if(testType==="negative")return requested?.trim()||isoTimestamp(config,at);
-  if(!requested?.trim())return ahead;
-  const parsed=Date.parse(requested);
-  if(!Number.isFinite(parsed)||parsed<at.getTime()+90_000)return ahead;
-  return requested.trim();
+  const explicit=requested?.trim();
+  if(explicit)return explicit;
+  if(testType==="negative")return isoTimestamp(config,at);
+  return isoTimestamp(config,new Date(at.getTime()+2*60_000));
 }
 
 export function shiftTimestamp(iso:string,deltaMinutes:number){
@@ -208,10 +206,10 @@ export function aspiSignatureTarget(raw:string,kind:"auth"|"service"){
 /** HTTPS-only HIT_API URL. Private hosts stay blocked. A saved public URL is allowed unless an allowlist narrows it. */
 export function assertSafeSignerUrl(raw:string){
   let url:URL;
-  try{url=new URL(raw);}catch{throw {error:"URL layanan signature tidak valid. Gunakan alamat HTTPS lengkap, misalnya https://dev.banksumut.co.id/.../signature-service",status:400};}
+  try{url=new URL(raw);}catch{throw {error:"URL layanan signature tidak valid. Gunakan alamat HTTPS lengkap, misalnya https://api.example.com/.../signature-service",status:400};}
   if(url.protocol!=="https:")throw {error:"URL layanan signature wajib HTTPS.",status:400};
   if(url.username||url.password)throw {error:"URL layanan signature tidak boleh berisi kredensial.",status:400};
-  const host=url.hostname.toLowerCase();
+  const host=url.hostname.toLowerCase().replace(/^\[|\]$/g,"");
   if(PRIVATE_HOST.test(host)||host==="0.0.0.0")throw {error:"Host layanan signature tidak diizinkan.",status:400};
   const allow=signerAllowlist();
   if(allow.length&&!allow.includes(host))throw {error:`Host signature ${host} tidak ada di allowlist.`,status:403};

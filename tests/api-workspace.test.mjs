@@ -10,7 +10,6 @@ const require = createRequire(import.meta.url);
 process.env.AUTOSNAP_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
 
 const core = require(join(root, "backend", "dist", "api-workspace-core.js"));
-const { parsePostman } = require(join(root, "backend", "dist", "postman-import.js"));
 const { ApiWorkspace } = require(join(root, "backend", "dist", "api-workspace.js"));
 const { can } = require(join(root, "backend", "dist", "privileges.js"));
 
@@ -67,30 +66,11 @@ test("variables substitute and manual bearer tokens are accepted", () => {
   assert.equal(manual.auth.token, "raw-token");
 });
 
-test("Postman v2.1 parser preserves request data and scripts without executing them", () => {
-  const imported = parsePostman(JSON.stringify({
-    info: { name: "SNAP Balance", schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
-    event: [{ listen: "prerequest", script: { exec: ["const shared = true"] } }],
-    auth: { type: "bearer", bearer: [{ key: "token", value: "{{ACCESS_TOKEN}}" }] },
-    variable: [{ key: "BASE_URL", value: "https://sandbox.example.test" }, { key: "CLIENT_SECRET", value: "secret", type: "secret" }],
-    item: [{ name: "Balance", item: [{
-      name: "Inquiry",
-      event: [{ listen: "prerequest", script: { exec: ["getXSignatureService()"] } }],
-      request: { method: "POST", url: { raw: "{{BASE_URL}}/balance?channel=web", query: [{ key: "channel", value: "web" }] }, body: { mode: "raw", raw: "{\"accountNo\":\"123\"}", options: { raw: { language: "json" } } } },
-    }] }],
-  }));
-  assert.equal(imported.kind, "collection");
-  assert.equal(imported.preRequest, "const shared = true");
-  assert.equal(imported.requests[0].preRequest, "getXSignatureService()");
-  assert.equal(imported.requests[0].folderPath, "Balance");
-  assert.equal(imported.requests[0].draft.auth.type, "bearer");
-  assert.equal(imported.variables.find(item => item.key === "CLIENT_SECRET").sensitive, true);
-});
-
 test("only managed per-service actions remain available", () => {
   const workspace = new ApiWorkspace({});
   assert.throws(() => workspace.run("workspaceState", {}, { id: "user", role: "petugas" }), error => error.status === 404);
   assert.throws(() => workspace.run("workspaceSaveCollection", {}, { id: "user", role: "petugas" }), error => error.status === 404);
+  assert.throws(() => workspace.run("workspaceAdminImport", {}, { id: "admin", role: "admin" }), error => error.status === 404);
 });
 
 test("API Workspace privilege remains backend-gated", () => {

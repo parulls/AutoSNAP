@@ -52,7 +52,7 @@ export function can(user:UserLike,module:ModuleName,action:ModuleAction="view"){
   const keys=normalizePrivileges(user.privileges,user.role);
   if(module==="history"){
     if(action==="view_all")return keys.includes("history_all");
-    return keys.includes("dashboard")||keys.includes("dev_site")||keys.includes("client_simulator")||keys.includes("history_all");
+    return keys.includes("dashboard")||keys.includes("dev_site")||keys.includes("client_simulator")||keys.includes("api_workspace")||keys.includes("history_all");
   }
   return keys.includes(module);
 }

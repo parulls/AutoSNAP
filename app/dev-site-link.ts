@@ -19,7 +19,7 @@ const aliases: Record<string, string[]> = {
   partnerId: ["partnerId", "partner_id"],
 };
 
-export function parentOf(row: DevSiteRecord | undefined) {
+function parentOf(row: DevSiteRecord | undefined) {
   if (!row) return null;
   return row.parentId ?? row.parent_id ?? null;
 }

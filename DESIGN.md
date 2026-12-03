@@ -216,11 +216,54 @@ Ringkasan respons berisi hasil, waktu, dan ukuran. Perbandingan Expected HTTP da
 
 Kanvas kerja memakai aurora indigo dan cyan yang lembut plus titik teknis beropacity rendah. Kartu putih tetap buram agar teks teknis mudah dibaca. Highlight dalam dan bayangan dua lapis memisahkan permukaan: kontrol memakai `--shadow-sm`, panel memakai `--shadow-card`, menu memakai `--shadow-popover`, dialog memakai `--shadow-modal`. Blur hanya pada dialog dan chip profil, bukan pada seluruh halaman.
 
-Tombol utama memakai gradien indigo ke violet, highlight dalam, bayangan berwarna, dan sapuan cahaya hanya saat hover. Tombol sekunder lebih tenang. Tombol bahaya tidak menyaingi aksi utama. Status sibuk tidak mengubah ukuran tombol.
+Tombol utama memakai gradien indigo ke violet (`--gradient-primary`), highlight dalam, bayangan berwarna (`--shadow-primary`), hover lift, dan sapuan cahaya hanya saat hover (`--motion-shine`). Tombol sekunder (`--gradient-secondary`) lebih tenang tetapi tetap terangkat halus. Tombol bahaya (`--gradient-danger`) memakai warna semantik danger tanpa menyaingi aksi utama. Status sibuk menampilkan spinner terpusat tanpa mengubah dimensi tombol, dan status disabled menonaktifkan seluruh efek hover maupun klik.
 
 Kartu skenario mengambil warna dari Expected HTTP: 2xx emerald, 3xx biru, 4xx amber, 5xx rose. Garis kiri dan chip nomor mengikuti warna itu. Hover dan panel terbuka hanya mengubah bayangan dan border. Saat skenario sedang dikirim, garis kiri berdenyut. Badge PASSED atau FAILED tetap status canonical dan terpisah dari warna ekspektasi. Hasil lulus memakai wash emerald, hasil gagal memakai wash rose.
 
 Method HTTP ditampilkan sebagai chip kecil. Editor JSON memakai permukaan kode yang sedikit lebih dalam dari form.
+
+## Sistem tombol, icon button, dan action registry
+
+Seluruh tombol menggunakan dua komponen dasar yang membaca token CSS dari `app/globals.css` dan peta semantik tunggal dari `app/action-registry.ts`:
+
+- **`Button` (`app/button.tsx`)**: untuk aksi berlabel teks seperti `Simpan`, `Batal`, `Konfirmasi`, `Tutup`, `Baca dokumentasi`, `Proses Ulang Bukti`. Mendukung `variant` (`primary`, `secondary`, `danger`, `text`), `size` (`md` = 36 px, `sm` = 32 px), dan `busy` (menampilkan `.button-spinner` tanpa layout shift).
+- **`IconButton` (`app/icon-button.tsx`)**: untuk aksi ikon tunggal dengan tooltip kontekstual (`title`) dan `aria-label` wajib. Mendukung `size` (`md` = 36×36 px untuk toolbar & aksi form utama; `sm` = 32×32 px untuk baris tabel & kontrol inline) serta `busy` (ikon diganti spinner terpusat di tempat dengan dimensi tetap).
+- **Hierarki tombol modal**: `Batal` dan `Tutup` selalu menggunakan `variant="secondary"`. Aksi simpan/lanjut menggunakan `variant="primary"`. Aksi hapus/keluar/hentikan menggunakan `variant="danger"`.
+
+### Standar ikonografi & aksi icon-only (`app/action-registry.ts`)
+
+Seluruh aksi **Tambah**, **Jalankan / Run / Execute**, **Reset**, **Refresh**, **Clear / Kosongkan**, **Edit**, **Detail**, **Copy**, dan **Hapus** menggunakan `IconButton` dengan standar ikon dan tone yang seragam di seluruh modul:
+
+| Fungsi / Action | Ikon (`lucide-react`) | Tone default | Catatan semantik |
+| --- | --- | --- | --- |
+| `add` (Tambah / Buat) | `Plus` | `primary` | Icon-only di seluruh modul; wajib tooltip kontekstual (mis. `Tambah Skenario`, `Tambah User SNAP`). |
+| `run` (Jalankan / Execute) | `Play` | `primary` | Icon-only; saat `busy` ikon berubah ke spinner terpusat tanpa pergeseran layout. |
+| `reset` (Reset ke nilai awal) | `Undo2` | `default` | Mengembalikan input/form/body ke nilai bawaan. Berbeda dari Refresh dan Clear. |
+| `refresh` (Muat ulang data) | `RefreshCw` | `default` | Mengambil ulang data terbaru dari server. |
+| `clear` (Kosongkan nilai) | `Eraser` | `default` | Mengosongkan nilai input/header tertentu. |
+| `edit` | `Pencil` | `default` | Membuka editor item. |
+| `detail` | `Eye` | `default` | Membuka ringkasan/detail item atau hasil pengujian. |
+| `copy` | `Copy` | `default` | Menyalin teks/nilai/JSON ke clipboard. |
+| `delete` (Hapus) | `Trash2` | `danger` | Aksi destruktif dengan konfirmasi. |
+| `config` (Konfigurasi) | `Settings2` | `default` | Pengaturan/konfigurasi tambahan. |
+| `import` / `export` / `download` | `Upload` / `Download` | `default` | Impor/ekspor/unduh berkas atau bukti PDF. |
+| `link` / `unlink` | `Link2` / `Unlink2` | `default` / `success` | Menautkan atau melepas tautan antar entitas. |
+
+## Ukuran input dan layout formulir proporsional
+
+Gunakan kelas utilitas layout `.form-field` di `app/globals.css` agar lebar input selalu proporsional terhadap karakteristik data:
+
+| Kelas / Ukuran | Maksimum / Perilaku | Contoh penggunaan |
+| --- | --- | --- |
+| `field-compact` / `compact` | `max-width: 12rem` | Expected HTTP, CHANNEL-ID, kode OTP, angka pendek, jenis body. |
+| `field-standard` / `standard` | `max-width: 26rem` | Nama, email, Client ID, username, peran. |
+| `field-wide` / `wide` | Penuh 2 kolom grid (`1 / -1`) | Endpoint URL, Base URL, Access Token, daftar pilihan panjang. |
+| `.form-row-method-url` | Grid `minmax(7.5rem, 9rem) minmax(0, 1fr)` | Pasangan HTTP Method + Endpoint URL dalam satu baris. |
+| `.form-row-name-code` | Grid `minmax(0, 1fr) minmax(8.5rem, 11.5rem)` | Pasangan Nama/Client ID + kode pendek (Expected HTTP, Method, CHANNEL-ID). |
+| `.form-row-compact-3` | Grid 3 kolom seimbang (`repeat(3, minmax(0, 1fr))`) | Tiga field pendek sejajar (mis. CHANNEL-ID, Expected HTTP, SNAP Code; atau RSA/HMAC/Offset). |
+| `.field-input-row` | Flex baris tunggal `input + IconButton(sm)` | Input dengan aksi cepat `clear` (Eraser) atau `copy` sejajar tepat di samping kanan. |
+
+Pada layar `<= 760px`, seluruh baris grid multi-kolom otomatis runtuh menjadi satu kolom penuh tanpa overflow horizontal.
 
 ## Efek yang tidak dipakai
 
@@ -228,7 +271,7 @@ Jangan memakai animasi looping saat aplikasi diam, neon penuh, glass pada seluru
 
 ## Interaksi dan aksesibilitas
 
-- Gunakan `Button` untuk proses simpan atau eksekusi. Status sibuk mempertahankan ukuran label dan mengunci tombol. `IconButton` menyediakan label aksesibel, tooltip native, dan warna aksi.
+- Gunakan `Button` untuk aksi berlabel dan `IconButton` untuk aksi ikon tunggal. Status sibuk mempertahankan ukuran tombol dan mengunci interaksi. `IconButton` wajib memiliki label aksesibel (`aria-label`) dan tooltip (`title`) yang menjelaskan konteks tindakan.
 - Tab aktif memiliki garis bawah. Tombol panah berpindah tab, Home dan End memilih ujung daftar. Panel skenario yang ditutup menggunakan `inert`.
-- Pada dialog, header dan footer tetap terlihat saat body bergulir. Fokus keyboard berada pada lapisan aktif dan kembali ke pemicu setelah ditutup. Tombol Kembali mengikuti aturan busy dan konfirmasi milik form.
+- Pada dialog, header dan footer tetap terlihat saat body bergulir. Bila modal tidak memiliki deskripsi, judul modal terpusat vertikal dan sejajar dengan `.modal-back` (36×36 px) serta `.close-button` (36×36 px). Fokus keyboard berada pada lapisan aktif dan kembali ke pemicu setelah ditutup. Tombol Kembali mengikuti aturan busy dan konfirmasi milik form.
 - Gunakan pantulan singkat pada hover tombol utama. Hormati `prefers-reduced-motion`. Simpan kesalahan dalam konteks tindakan agar operator dapat memperbaiki inputnya.

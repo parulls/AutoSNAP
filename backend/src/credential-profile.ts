@@ -45,7 +45,7 @@ export function assertCredentialProfile(data: Record<string, unknown>, noun: "pe
   const deviceId = String(data.deviceId ?? "").trim();
   if (!channelId) throw { error: `CHANNEL-ID ${label} wajib diisi.`, status: 400 };
   if (channelId.length > 5) throw { error: "CHANNEL-ID maksimal 5 karakter.", status: 400 };
-  if (!deviceId) throw { error: `X-DEVICE-ID ${label} wajib diisi.`, status: 400 };
+  if (data.requireDeviceId !== false && !deviceId) throw { error: `X-DEVICE-ID ${label} wajib diisi.`, status: 400 };
   data.channelId = channelId;
   data.deviceId = deviceId;
   for (const field of ["origin", "ipAddress", "latitude", "longitude"] as const) if (field in data) data[field] = String(data[field] ?? "").trim();

@@ -11,9 +11,8 @@ type Props = {
 };
 
 function pageWindow(current: number, pages: number) {
-  if (pages <= 7) return Array.from({ length: pages }, (_, i) => i + 1);
-  const set = new Set<number>([1, pages, current, current - 1, current + 1, current - 2, current + 2]);
-  const list = [...set].filter((n) => n >= 1 && n <= pages).sort((a, b) => a - b);
+  if (pages <= 3) return Array.from({ length: pages }, (_, i) => i + 1);
+  const list = [...new Set<number>([1, current, pages])].sort((a, b) => a - b);
   const out: Array<number | "gap"> = [];
   for (let i = 0; i < list.length; i++) {
     if (i > 0 && list[i] - list[i - 1] > 1) out.push("gap");

@@ -1,85 +1,62 @@
 "use client";
 
 import type { ButtonHTMLAttributes } from "react";
+import { ACTION_REGISTRY, type ActionTone, type IconAction } from "./action-registry";
 import UiIcon from "./ui-icon";
 
-export type IconAction =
-  | "add"
-  | "edit"
-  | "delete"
-  | "refresh"
-  | "detail"
-  | "search"
-  | "link"
-  | "close"
-  | "download"
-  | "preview"
-  | "enable"
-  | "disable"
-  | "password"
-  | "check"
-  | "copy";
-
-const labels: Record<IconAction, string> = {
-  add: "Tambah",
-  edit: "Edit",
-  delete: "Hapus",
-  refresh: "Refresh",
-  detail: "Detail",
-  search: "Cari",
-  link: "Tautkan",
-  close: "Tutup",
-  download: "Download",
-  preview: "Preview PDF",
-  enable: "Aktifkan",
-  disable: "Nonaktifkan",
-  password: "Ganti password",
-  copy: "Salin",
-  check: "Tersalin",
-};
-
-const icons: Record<IconAction, Parameters<typeof UiIcon>[0]["name"]> = {
-  add: "plus",
-  edit: "edit",
-  delete: "trash",
-  refresh: "refresh",
-  detail: "detail",
-  search: "search",
-  link: "link",
-  close: "close",
-  download: "download",
-  preview: "pdf",
-  enable: "power",
-  disable: "ban",
-  password: "key",
-  copy: "copy",
-  check: "check",
-};
+export type { ActionTone, IconAction };
 
 type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
   action: IconAction;
   label?: string;
-  tone?: "default" | "primary" | "danger" | "success";
+  tone?: ActionTone;
+  size?: "sm" | "md";
+  busy?: boolean;
   showLabel?: boolean;
 };
 
-export default function IconButton({ action, label, tone = "default", showLabel = false, className = "", title, "aria-label": ariaLabel, ...rest }: Props) {
-  const text = label ?? labels[action];
-  const toneClass =
-    tone === "primary" ? "icon-button primary" :
-    tone === "danger" ? "icon-button danger" :
-    tone === "success" ? "icon-button success" :
-    "icon-button";
+export default function IconButton({
+  action,
+  label,
+  tone,
+  size = "md",
+  busy = false,
+  showLabel = false,
+  type = "button",
+  disabled,
+  className = "",
+  title,
+  "aria-label": ariaLabel,
+  ...rest
+}: Props) {
+  const spec = ACTION_REGISTRY[action];
+  const resolvedTone = tone ?? spec.tone;
+  const text = label ?? spec.label;
+  const iconSize = size === "sm" ? 15 : 16;
+  const classes = [
+    "icon-button",
+    `icon-action-${action}`,
+    resolvedTone !== "default" ? resolvedTone : "",
+    size === "sm" ? "icon-button-sm" : "",
+    showLabel ? "with-label" : "",
+    className,
+  ].filter(Boolean).join(" ");
+
   return (
     <button
-      type="button"
-      className={`${toneClass}${showLabel ? " with-label" : ""} inline-flex items-center justify-center ${className}`.trim()}
+      {...rest}
+      type={type}
+      disabled={busy || disabled}
+      aria-busy={busy || undefined}
+      className={classes}
       title={title ?? text}
       aria-label={ariaLabel ?? text}
-      {...rest}
     >
-      <UiIcon name={icons[action]} size={16} />
-      {showLabel && <span>{text}</span>}
+      <span className="icon-button-glyph">
+        <UiIcon name={spec.icon} size={iconSize} />
+        {showLabel && <span>{text}</span>}
+      </span>
+      {busy && <span className="button-spinner" aria-hidden="true" />}
     </button>
   );
 }

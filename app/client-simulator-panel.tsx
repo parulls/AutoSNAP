@@ -17,6 +17,7 @@ import { CLIENT_SIMULATOR_SCENARIOS, clientSimulatorScenario, presentScenarioExp
 import { evidencePdfFilenameForRun } from "./evidence-filename";
 import EvaluationNotice from "./evaluation-notice";
 import OptionalFields from "./optional-fields";
+import Button from "./button";
 import IconButton from "./icon-button";
 import { HistoryPager, HistoryToolbar, ResultSummary, pdfCountsOf } from "./testing-shared";
 import { useFocusedRun, useHistoryFocus, type WorkspaceFocus } from "./workspace-focus";
@@ -54,6 +55,8 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
   const [headerTouched,setHeaderTouched]=useState({partnerId:false,deviceId:false,channelId:false,externalId:false,body:false});
   const appliedDefaults=useRef({partnerId:"",deviceId:"",channelId:"",externalId:"",body:"{}"});
   const [busy,setBusy]=useState(false),[running,setRunning]=useState(false),[refreshing,setRefreshing]=useState(false),[progress,setProgress]=useState<TestProgress|null>(null),[progressKind,setProgressKind]=useState<"test"|"evidence">("test");
+  const [fieldErrors,setFieldErrors]=useState<Record<string,string>>({});
+  const clearFieldError=(key:string)=>setFieldErrors(prev=>{if(!prev[key])return prev;const next={...prev};delete next[key];return next;});
   const [progressWarning,setProgressWarning]=useState("");
   const [syncRunId,setSyncRunId]=useState("");
   const [recoveredRun,setRecoveredRun]=useState<Run|null>(null);
@@ -168,26 +171,40 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
 
   async function run(event:FormEvent){
     event.preventDefault();
+    if(formLocked||busy)return;
     setScenarioAttempted(true);
-    if(!providerId||!serviceId||!provider||!service){setError("Pilih penyedia dan API Service sebelum menjalankan.");return;}
-    if(!snapUserId){setError("Pilih User SNAP untuk login ke form Client Simulator ASPI.");return;}
+    const nextErrors:Record<string,string>={};
+    if(!snapUserId)nextErrors.snapUserId="Pilih User SNAP terlebih dahulu.";
+    if(!providerId||!provider)nextErrors.providerId="Pilih Penyedia Client Simulator terlebih dahulu.";
+    if(!serviceId||!service)nextErrors.serviceId="Pilih API Service terlebih dahulu.";
     const chosen=clientSimulatorScenario(scenarioId);
-    if(!chosen){setError("Pilih skenario pengujian terlebih dahulu.");return;}
-    if(chosen.id==="DUPLICATE_EXTERNAL_ID"&&!confirmDuplicate){setError("Konfirmasi diperlukan sebelum baseline bank dan uji duplikat lewat ASPI.");return;}
-    const scenarioLabel=chosen.id==="CUSTOM"?(customDraft.scenarioName.trim()||chosen.label):chosen.label;
-    try{buildClientSimulatorServiceName(provider.name,service.name,scenarioLabel);}catch(error){setError(thrownMessage(error));return;}
-    if(chosen.id==="CUSTOM"){
+    if(!chosen)nextErrors.scenarioId="Pilih skenario pengujian terlebih dahulu.";
+    if(chosen?.id==="DUPLICATE_EXTERNAL_ID"&&!confirmDuplicate)nextErrors.confirmDuplicate="Konfirmasi diperlukan sebelum baseline bank dan uji duplikat lewat ASPI.";
+    const scenarioLabel=chosen?.id==="CUSTOM"?(customDraft.scenarioName.trim()||chosen.label):chosen?.label??"";
+    if(provider&&service&&chosen){
+      try{buildClientSimulatorServiceName(provider.name,service.name,scenarioLabel);}catch(error){nextErrors.scenarioId=thrownMessage(error);}
+    }
+    if(chosen?.id==="CUSTOM"){
       const method=(customDraft.method||"POST").toUpperCase();
       const path=customDraft.path.trim();
       const http=Number(customDraft.expectedHttpStatus);
-      if(!["GET","POST","PUT","PATCH","DELETE","HEAD"].includes(method)){setError("Method HTTP Lainnya tidak valid.");return;}
-      if(!path.startsWith("/")||path.startsWith("//")){setError("Service Endpoint Lainnya harus diawali /.");return;}
-      if(!(Number.isInteger(http)&&http>=100&&http<=599)){setError("Expected HTTP Status Lainnya wajib 100-599.");return;}
-      if(customDraft.expectedCode.trim()&&!/^\d{7}$/.test(customDraft.expectedCode.trim())){setError("Expected SNAP Code Lainnya harus 7 digit.");return;}
+      if(!customDraft.scenarioName.trim())nextErrors.customScenarioName="Nama Skenario wajib diisi.";
+      if(!["GET","POST","PUT","PATCH","DELETE","HEAD"].includes(method))nextErrors.customMethod="Method HTTP tidak valid.";
+      if(!path.startsWith("/")||path.startsWith("//"))nextErrors.customPath="Service Endpoint harus diawali /.";
+      if(!(Number.isInteger(http)&&http>=100&&http<=599))nextErrors.customHttp="Expected HTTP Status wajib 100-599.";
+      if(customDraft.expectedCode.trim()&&!/^\d{7}$/.test(customDraft.expectedCode.trim()))nextErrors.customCode="Expected SNAP Code harus 7 digit.";
     }
-    if(!shownChannelId.trim()){setError("CHANNEL-ID wajib diisi. Form ASPI mengirim header ini.");return;}
-    if(!shownDeviceId.trim()){setError("X-DEVICE-ID wajib diisi. Bank Sumut menolak request tanpa header ini.");return;}
-    if(!shownPartnerId.trim()){setError("X-PARTNER-ID wajib diisi pada penyedia atau API Service.");return;}
+    if(provider){
+      if(!shownChannelId.trim())nextErrors.channelId="CHANNEL-ID wajib diisi. Form ASPI mengirim header ini.";
+      if(!shownDeviceId.trim())nextErrors.deviceId="X-DEVICE-ID wajib diisi. Bank Sumut menolak request tanpa header ini.";
+      if(!shownPartnerId.trim())nextErrors.partnerId="X-PARTNER-ID wajib diisi pada penyedia atau API Service.";
+    }
+    if(service&&shownBody.trim()){
+      try{JSON.parse(shownBody);}catch{nextErrors.body="Request Body harus berupa JSON yang valid.";}
+    }
+    if(Object.keys(nextErrors).length){setFieldErrors(nextErrors);setError("");return;}
+    if(!chosen)return;
+    setFieldErrors({});
     const progressId=crypto.randomUUID();
     progressIdRef.current=progressId;
     setBusy(true);setRunning(true);setProgressKind("test");setResultId(null);setError("");setProgress({status:"queued",stage:"preparing",steps:[]});
@@ -326,33 +343,36 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
   // Session-only: Hasil Testing never falls back to History.
   const latest=resultId?historyRuns.find(run=>run.id===resultId)??(recoveredRun?.id===resultId?recoveredRun:null)??state.runs.find(run=>run.id===resultId&&run.mode==="client_sim")??null:null;
   return <div className="testing-page">
-    <div className="testing-toolbar"><IconButton action="refresh" disabled={formLocked} onClick={()=>refreshPage().catch(error=>setError((error as Error).message))} title={refreshing?"Memuat...":"Refresh"} aria-label={refreshing?"Memuat":"Refresh"}/></div>
-    <form className="card test-form" onSubmit={run}>
-      <div className="section-header"><div><h2>Form Testing</h2></div></div>
+    <form className="card test-form" noValidate onSubmit={run}>
+      <div className="section-header"><div><h2>Form Testing</h2></div><IconButton action="refresh" busy={refreshing} disabled={formLocked} onClick={()=>refreshPage().catch(error=>setError((error as Error).message))} label={refreshing?"Memuat...":"Refresh"}/></div>
       <div className="form-grid">
-        <label className="form-field"><span>User SNAP *</span><select required aria-label="User SNAP" disabled={formLocked} value={snapUserId} onChange={e=>setSnapUserId(e.target.value)}><option value="">Pilih User SNAP</option>{snapUsers.map(user=><option key={user.id} value={user.id}>{snapUserLabel(user)}</option>)}</select></label>
-        <label className="form-field"><span>Penyedia Client Simulator *</span><select required aria-label="Penyedia Client Simulator" disabled={formLocked} value={providerId} onChange={e=>{const id=e.target.value;const nextProvider=providers.find(x=>x.id===id);setProviderId(id);setServiceId("");loadDefaults(nextProvider,undefined);}}><option value="">Pilih penyedia</option>{providers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-        <label className="form-field"><span>API Service *</span><select required aria-label="API Service" disabled={formLocked||!providerId||!services.length} value={serviceId} onChange={e=>{const id=e.target.value;const nextProvider=providers.find(x=>x.id===providerId);const nextService=services.find(s=>s.id===id);setServiceId(id);loadDefaults(nextProvider,nextService);}}><option value="">{services.length?"Pilih service":"Belum ada service"}</option>{services.map(s=><option key={s.id} value={s.id}>{s.name} - {value(s,"method")||"POST"} {value(s,"path")||value(s,"serviceUrl")}</option>)}</select></label>
-        <label className="form-field"><span>Skenario Pengujian *</span><select aria-required="true" aria-label="Skenario Pengujian" aria-invalid={scenarioError?true:undefined} disabled={formLocked} value={scenarioId} onChange={e=>{const next=e.target.value;setScenarioId(next);setConfirmDuplicate(false);if(next==="CUSTOM"){loadDefaults(provider,service);}}}>
+        <label className="form-field"><span>User SNAP *</span><select required aria-label="User SNAP" aria-invalid={fieldErrors.snapUserId?true:undefined} disabled={formLocked} value={snapUserId} onChange={e=>{setSnapUserId(e.target.value);clearFieldError("snapUserId");}}><option value="">Pilih User SNAP</option>{snapUsers.map(user=><option key={user.id} value={user.id}>{snapUserLabel(user)}</option>)}</select>{fieldErrors.snapUserId&&<small className="field-error" role="alert">{fieldErrors.snapUserId}</small>}</label>
+        <label className="form-field"><span>Penyedia Client Simulator *</span><select required aria-label="Penyedia Client Simulator" aria-invalid={fieldErrors.providerId?true:undefined} disabled={formLocked} value={providerId} onChange={e=>{const id=e.target.value;const nextProvider=providers.find(x=>x.id===id);setProviderId(id);setServiceId("");loadDefaults(nextProvider,undefined);clearFieldError("providerId");clearFieldError("serviceId");clearFieldError("channelId");clearFieldError("deviceId");clearFieldError("partnerId");}}><option value="">Pilih penyedia</option>{providers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>{fieldErrors.providerId&&<small className="field-error" role="alert">{fieldErrors.providerId}</small>}</label>
+        <label className="form-field"><span>API Service *</span><select required aria-label="API Service" aria-invalid={fieldErrors.serviceId?true:undefined} disabled={formLocked||!providerId||!services.length} value={serviceId} onChange={e=>{const id=e.target.value;const nextProvider=providers.find(x=>x.id===providerId);const nextService=services.find(s=>s.id===id);setServiceId(id);loadDefaults(nextProvider,nextService);clearFieldError("serviceId");clearFieldError("body");}}><option value="">{services.length?"Pilih service":"Belum ada service"}</option>{services.map(s=><option key={s.id} value={s.id}>{s.name} - {value(s,"method")||"POST"} {value(s,"path")||value(s,"serviceUrl")}</option>)}</select>{fieldErrors.serviceId&&<small className="field-error" role="alert">{fieldErrors.serviceId}</small>}</label>
+        <label className="form-field"><span>Skenario Pengujian *</span><select aria-required="true" aria-label="Skenario Pengujian" aria-invalid={(fieldErrors.scenarioId||scenarioError)?true:undefined} disabled={formLocked} value={scenarioId} onChange={e=>{const next=e.target.value;setScenarioId(next);setConfirmDuplicate(false);clearFieldError("scenarioId");clearFieldError("confirmDuplicate");if(next==="CUSTOM"){loadDefaults(provider,service);}}}>
           <option value="">Pilih Skenario</option>
           {CLIENT_SIMULATOR_SCENARIOS.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}
-        </select>{scenarioError&&<small className="field-error" role="alert">{scenarioError}</small>}</label>
+        </select>{(fieldErrors.scenarioId||scenarioError)&&<small className="field-error" role="alert">{fieldErrors.scenarioId||scenarioError}</small>}</label>
         <label className="form-field wide">
           <span>Nama layanan di portal ASPI</span>
           <input readOnly aria-label="Nama layanan di portal ASPI" value={aspiServiceName} placeholder="Terisi otomatis setelah penyedia, API Service, dan skenario dipilih"/>
           <small className="helper">Dipakai untuk mencocokkan hasil di portal ASPI. Nama disusun otomatis dari pilihan di atas.</small>
         </label>
       </div>
-      {provider&&!services.length&&<p className="helper">Penyedia ini belum mempunyai API Service. Tambahkan lewat Master Data → Detail Penyedia.{onOpenMasterData&&<> <button type="button" className="text-button" onClick={()=>onOpenMasterData(provider.id)}>Buka Detail Penyedia</button></>}</p>}
+      {provider&&!services.length&&<p className="helper">Penyedia ini belum mempunyai API Service. Tambahkan lewat Master Data → Detail Penyedia.{onOpenMasterData&&<> <Button variant="text" onClick={()=>onOpenMasterData(provider.id)}>Buka Detail Penyedia</Button></>}</p>}
       {scenarioId==="CUSTOM"&&service&&<>
         <h3>Konfigurasi lainnya</h3>
         <div className="form-grid">
-          <label className="form-field wide"><span>Nama Skenario *</span><input aria-label="Nama Skenario" disabled={formLocked} maxLength={120} value={customDraft.scenarioName} onChange={e=>setCustomDraft(old=>({...old,scenarioName:e.target.value}))}/></label>
-          <label className="form-field"><span>HTTP Method *</span><select aria-label="HTTP Method Lainnya" disabled={formLocked} value={customDraft.method} onChange={e=>setCustomDraft(old=>({...old,method:e.target.value}))}><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option></select></label>
-          <label className="form-field"><span>Service Endpoint *</span><input aria-label="Service Endpoint Lainnya" disabled={formLocked} value={customDraft.path} onChange={e=>setCustomDraft(old=>({...old,path:e.target.value}))} placeholder="/api/v1.0/..."/></label>
-          <label className="form-field"><span>Expected HTTP Status *</span><input aria-label="Expected HTTP Status Lainnya" inputMode="numeric" disabled={formLocked} value={customDraft.expectedHttpStatus} onChange={e=>setCustomDraft(old=>({...old,expectedHttpStatus:e.target.value}))} placeholder="200"/></label>
+          <div className="form-row-name-code">
+            <label className="form-field"><span>Nama Skenario *</span><input aria-label="Nama Skenario" aria-invalid={fieldErrors.customScenarioName?true:undefined} disabled={formLocked} maxLength={120} value={customDraft.scenarioName} onChange={e=>{setCustomDraft(old=>({...old,scenarioName:e.target.value}));clearFieldError("customScenarioName");}}/>{fieldErrors.customScenarioName&&<small className="field-error" role="alert">{fieldErrors.customScenarioName}</small>}</label>
+            <label className="form-field"><span>Expected HTTP Status *</span><input aria-label="Expected HTTP Status Lainnya" aria-invalid={fieldErrors.customHttp?true:undefined} inputMode="numeric" maxLength={3} disabled={formLocked} value={customDraft.expectedHttpStatus} onChange={e=>{setCustomDraft(old=>({...old,expectedHttpStatus:e.target.value}));clearFieldError("customHttp");}} placeholder="200"/>{fieldErrors.customHttp&&<small className="field-error" role="alert">{fieldErrors.customHttp}</small>}</label>
+          </div>
+          <div className="form-row-method-url">
+            <label className="form-field"><span>HTTP Method *</span><select aria-label="HTTP Method Lainnya" aria-invalid={fieldErrors.customMethod?true:undefined} disabled={formLocked} value={customDraft.method} onChange={e=>{setCustomDraft(old=>({...old,method:e.target.value}));clearFieldError("customMethod");}}><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option></select>{fieldErrors.customMethod&&<small className="field-error" role="alert">{fieldErrors.customMethod}</small>}</label>
+            <label className="form-field"><span>Service Endpoint *</span><input aria-label="Service Endpoint Lainnya" aria-invalid={fieldErrors.customPath?true:undefined} disabled={formLocked} value={customDraft.path} onChange={e=>{setCustomDraft(old=>({...old,path:e.target.value}));clearFieldError("customPath");}} placeholder="/api/v1.0/..."/>{fieldErrors.customPath&&<small className="field-error" role="alert">{fieldErrors.customPath}</small>}</label>
+          </div>
           <OptionalFields title="Ekspektasi body opsional">
-          <label className="form-field"><span>Expected SNAP Code</span><input aria-label="Expected SNAP Code Lainnya" inputMode="numeric" maxLength={7} disabled={formLocked} value={customDraft.expectedCode} onChange={e=>setCustomDraft(old=>({...old,expectedCode:e.target.value}))} placeholder="200xxxx"/></label>
+          <label className="form-field field-compact"><span>Expected SNAP Code</span><input aria-label="Expected SNAP Code Lainnya" aria-invalid={fieldErrors.customCode?true:undefined} inputMode="numeric" maxLength={7} disabled={formLocked} value={customDraft.expectedCode} onChange={e=>{setCustomDraft(old=>({...old,expectedCode:e.target.value}));clearFieldError("customCode");}} placeholder="200xxxx"/>{fieldErrors.customCode&&<small className="field-error" role="alert">{fieldErrors.customCode}</small>}</label>
           <label className="form-field wide"><span>Expected Response Message</span><input aria-label="Expected Response Message Lainnya" disabled={formLocked} value={customDraft.expectedMessage} onChange={e=>setCustomDraft(old=>({...old,expectedMessage:e.target.value}))}/></label>
           </OptionalFields>
         </div>
@@ -370,36 +390,37 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
             <label className="form-field"><span>X-TIMESTAMP</span><input disabled={formLocked} value={timestamp} onChange={e=>setTimestamp(e.target.value)} spellCheck={false}/></label>
             <div className="timestamp-controls">
               <div className="timestamp-buttons">
-                <button type="button" className="secondary-button" disabled={formLocked} onClick={()=>setTimestamp(t=>{try{const d=Date.parse(t);return buildTimestamp(offsetMinutes,includeMillis,new Date((Number.isFinite(d)?d:Date.now())-60_000));}catch{return buildTimestamp(offsetMinutes,includeMillis,new Date(Date.now()-60_000));}})}>-1 Menit</button>
-                <button type="button" className="secondary-button" disabled={formLocked} onClick={()=>setTimestamp(t=>{const d=Date.parse(t);return buildTimestamp(offsetMinutes,includeMillis,new Date((Number.isFinite(d)?d:Date.now())+60_000));})}>+1 Menit</button>
-                <button type="button" className="secondary-button" disabled={formLocked} onClick={()=>setTimestamp(buildTimestamp(offsetMinutes,includeMillis,new Date(Date.now()+120_000)))}>Reset</button>
+                <Button variant="secondary" size="sm" disabled={formLocked} onClick={()=>setTimestamp(t=>{try{const d=Date.parse(t);return buildTimestamp(offsetMinutes,includeMillis,new Date((Number.isFinite(d)?d:Date.now())-60_000));}catch{return buildTimestamp(offsetMinutes,includeMillis,new Date(Date.now()-60_000));}})}>-1 Menit</Button>
+                <Button variant="secondary" size="sm" disabled={formLocked} onClick={()=>setTimestamp(t=>{const d=Date.parse(t);return buildTimestamp(offsetMinutes,includeMillis,new Date((Number.isFinite(d)?d:Date.now())+60_000));})}>+1 Menit</Button>
+                <IconButton action="reset" size="sm" label="Reset timestamp ke waktu sekarang" disabled={formLocked} onClick={()=>setTimestamp(buildTimestamp(offsetMinutes,includeMillis,new Date(Date.now()+120_000)))} />
               </div>
               <label className="timestamp-millis"><input type="checkbox" disabled={formLocked} checked={includeMillis} onChange={e=>{setIncludeMillis(e.target.checked);setTimestamp(buildTimestamp(offsetMinutes,e.target.checked,new Date(Date.now()+120_000)));}}/><span>Milidetik</span></label>
             </div>
           </div>
 
-          <label className="form-field"><span>X-PARTNER-ID</span><input aria-label="X-PARTNER-ID" disabled={formLocked} value={shownPartnerId} onChange={e=>{setHeaderTouched(old=>({...old,partnerId:true}));setPartnerId(e.target.value);}}/></label>
+          <label className="form-field"><span>X-PARTNER-ID</span><input aria-label="X-PARTNER-ID" aria-invalid={fieldErrors.partnerId?true:undefined} disabled={formLocked} value={shownPartnerId} onChange={e=>{setHeaderTouched(old=>({...old,partnerId:true}));setPartnerId(e.target.value);clearFieldError("partnerId");}}/>{fieldErrors.partnerId&&<small className="field-error" role="alert">{fieldErrors.partnerId}</small>}</label>
           <label className="form-field"><span>X-EXTERNAL-ID</span><input aria-label="X-EXTERNAL-ID" readOnly={scenarioId==="DUPLICATE_EXTERNAL_ID"} disabled={formLocked||scenarioId==="DUPLICATE_EXTERNAL_ID"} value={scenarioId==="DUPLICATE_EXTERNAL_ID"?"Dibuat otomatis saat dijalankan":shownExternalId} onChange={e=>{setHeaderTouched(old=>({...old,externalId:true}));setExternalId(e.target.value);}} placeholder="Kosongkan untuk generate otomatis" title={scenarioId==="DUPLICATE_EXTERNAL_ID"?"Baseline bank lalu request ASPI memakai External ID yang sama.":undefined}/></label>
-          <label className="form-field"><span>X-DEVICE-ID</span><input aria-label="X-DEVICE-ID" disabled={formLocked} value={shownDeviceId} onChange={e=>{setHeaderTouched(old=>({...old,deviceId:true}));setDeviceId(e.target.value);}}/></label>
-          <label className="form-field"><span>CHANNEL-ID</span><input aria-label="CHANNEL-ID" disabled={formLocked} value={shownChannelId} onChange={e=>{setHeaderTouched(old=>({...old,channelId:true}));setChannelId(e.target.value);}}/></label>
+          <label className="form-field"><span>X-DEVICE-ID</span><input aria-label="X-DEVICE-ID" aria-invalid={fieldErrors.deviceId?true:undefined} disabled={formLocked} value={shownDeviceId} onChange={e=>{setHeaderTouched(old=>({...old,deviceId:true}));setDeviceId(e.target.value);clearFieldError("deviceId");}}/>{fieldErrors.deviceId&&<small className="field-error" role="alert">{fieldErrors.deviceId}</small>}</label>
+          <label className="form-field field-compact"><span>CHANNEL-ID</span><input aria-label="CHANNEL-ID" aria-invalid={fieldErrors.channelId?true:undefined} disabled={formLocked} value={shownChannelId} onChange={e=>{setHeaderTouched(old=>({...old,channelId:true}));setChannelId(e.target.value);clearFieldError("channelId");}}/>{fieldErrors.channelId&&<small className="field-error" role="alert">{fieldErrors.channelId}</small>}</label>
           </OptionalFields>
-          {service&&<label className="form-field wide"><span>Request Body (JSON)</span><textarea aria-label="Request Body (JSON)" rows={8} spellCheck={false} disabled={formLocked} value={shownBody} onChange={e=>{setHeaderTouched(old=>({...old,body:true}));setBody(e.target.value);}}/></label>}
+          {service&&<label className="form-field wide"><span>Request Body (JSON)</span><textarea className="code-editor" aria-label="Request Body (JSON)" aria-invalid={fieldErrors.body?true:undefined} rows={8} spellCheck={false} disabled={formLocked} value={shownBody} onChange={e=>{setHeaderTouched(old=>({...old,body:true}));setBody(e.target.value);clearFieldError("body");}}/>{fieldErrors.body&&<small className="field-error" role="alert">{fieldErrors.body}</small>}</label>}
         </div>
-        {scenarioId==="DUPLICATE_EXTERNAL_ID"&&<label className="check-row wide"><input type="checkbox" checked={confirmDuplicate} disabled={formLocked} onChange={e=>setConfirmDuplicate(e.target.checked)}/><span>Konfirmasi *<small className="helper">Satu baseline ke bank, lalu satu request ASPI dengan External ID yang sama.</small></span></label>}
+        {scenarioId==="DUPLICATE_EXTERNAL_ID"&&<div className="wide"><label className="check-row"><input type="checkbox" checked={confirmDuplicate} disabled={formLocked} onChange={e=>{setConfirmDuplicate(e.target.checked);clearFieldError("confirmDuplicate");}}/><span>Konfirmasi *<small className="helper">Satu baseline ke bank, lalu satu request ASPI dengan External ID yang sama.</small></span></label>{fieldErrors.confirmDuplicate&&<small className="field-error" role="alert">{fieldErrors.confirmDuplicate}</small>}</div>}
         {(scenarioId==="INVALID_ACCESS_TOKEN"||scenarioId==="INVALID_SIGNATURE"||scenarioId==="UNKNOWN_CLIENT")&&<p className="helper">Mutasi hanya pada request API Service.</p>}
-        <div className="form-actions"><button type="button" className="secondary-button" disabled={formLocked} onClick={resetRequest}>Reset Body</button><button className="primary-button" disabled={formLocked||busy}>{reprocessingId?"Mengambil bukti...":busy?"Menjalankan...":"Jalankan Testing"}</button></div>
       </>}
+      {(fieldErrors.partnerId||fieldErrors.deviceId||fieldErrors.channelId)&&<p className="field-error" role="alert">{[fieldErrors.partnerId,fieldErrors.deviceId,fieldErrors.channelId].filter(Boolean).join(" ")}</p>}
+      <div className="form-actions"><IconButton action="reset" label="Reset Body" disabled={formLocked||busy} onClick={()=>{resetRequest();clearFieldError("body");}} /><IconButton action="run" type="submit" busy={busy||!!reprocessingId} disabled={formLocked||busy} label="Jalankan Testing" /></div>
       {!snapUsers.length&&<p className="helper">Belum ada User SNAP. Tambahkan di Master Data beserta email dan password portal ASPI.</p>}
       {!providers.length&&<p className="helper">Belum ada Penyedia. Tambahkan di Master Data → Penyedia Client Simulator.</p>}
     </form>
 
     <ResultSummary latest={latest} notice={<EvaluationNotice run={latest}/>} actions={latest?<div className="inline-actions">
-        <IconButton action="detail" onClick={()=>setSelectedRun(latest)}/>
-        {pdfsOf(latest).some(item=>item.pdfReady)&&<IconButton action="preview" onClick={()=>{const evidence=pdfsOf(latest).find(item=>item.pdfReady);if(evidence)openPdfPreview(latest,evidence.activityId,evidence.fileName);}}/>}
-        {pendingEvidence(latest).map(item=><button type="button" className="secondary-button" key={item.activityId} disabled={formLocked||reprocessingId===`${latest.id}:${item.activityId}`} onClick={()=>void retryEvidence(latest,item.activityId)}>{reprocessingId===`${latest.id}:${item.activityId}`?"Mengambil bukti...":"Proses Ulang Bukti"}</button>)}
+        <IconButton action="detail" size="sm" onClick={()=>setSelectedRun(latest)}/>
+        {pdfsOf(latest).some(item=>item.pdfReady)&&<IconButton action="preview" size="sm" onClick={()=>{const evidence=pdfsOf(latest).find(item=>item.pdfReady);if(evidence)openPdfPreview(latest,evidence.activityId,evidence.fileName);}}/>}
+        {pendingEvidence(latest).map(item=><Button variant="secondary" size="sm" key={item.activityId} busy={reprocessingId===`${latest.id}:${item.activityId}`} disabled={formLocked||reprocessingId===`${latest.id}:${item.activityId}`} onClick={()=>void retryEvidence(latest,item.activityId)}>Proses Ulang Bukti</Button>)}
       </div>:undefined}/>
 
-    {syncRunId&&<p role="status">Hasil run {syncRunId} sudah tersimpan. Pembaruan tampilan gagal. <button type="button" className="text-button" onClick={async()=>{
+    {syncRunId&&<p role="status">Hasil run {syncRunId} sudah tersimpan. Pembaruan tampilan gagal. <Button variant="text" onClick={async()=>{
       try{
         const {run}=await api("getRun",{id:syncRunId});
         setRecoveredRun(run as Run);
@@ -407,7 +428,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
         setSyncRunId("");
         historyData.refresh();
       }catch(error){setError("Hasil tersimpan belum dapat dimuat. "+(error as Error).message);}
-    }}>Muat ulang hasil</button></p>}
+    }}>Muat ulang hasil</Button></p>}
     {progress&&<TestingProgress connectionWarning={progressWarning} product="Client Simulator" kind={progressKind} progress={progress} running={running||!!reprocessingId} formReady={!running&&!reprocessingId} onCancel={async()=>{await api("cancelRun",{id:progressIdRef.current});}} onClose={()=>setProgress(null)} onRetryEvidence={undefined}/>}
 
     <section className="card history-card">
@@ -428,10 +449,10 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
             <td>{run.http_status??"-"} / {pdf.required?`${pdf.ready}/${pdf.required}`:"-"}</td>
             <td>{run.duration_ms??0} ms</td>
             <td><div className="inline-actions">
-              <IconButton action="detail" onClick={()=>setSelectedRun(run)}/>
-              {evidence&&<IconButton action="preview" disabled={!!downloadingId} onClick={()=>openPdfPreview(run,evidence.activityId,evidence.fileName)}/>}
-              {evidence&&<IconButton action="download" disabled={downloadingId===`${run.id}:${evidence.activityId}`} onClick={()=>void downloadPdf(run,evidence.activityId,evidence.fileName)} title={downloadingId===`${run.id}:${evidence.activityId}`?"Mengunduh...":"Download PDF"} aria-label={downloadingId===`${run.id}:${evidence.activityId}`?"Mengunduh":"Download PDF"}/>}
-              {pendingEvidence(run).map(item=><button type="button" className="secondary-button" key={item.activityId} disabled={running||reprocessingId===`${run.id}:${item.activityId}`} onClick={()=>void retryEvidence(run,item.activityId)}>{reprocessingId===`${run.id}:${item.activityId}`?"Mengambil bukti...":"Proses Ulang Bukti"}</button>)}
+              <IconButton action="detail" size="sm" onClick={()=>setSelectedRun(run)}/>
+              {evidence&&<IconButton action="preview" size="sm" disabled={!!downloadingId} onClick={()=>openPdfPreview(run,evidence.activityId,evidence.fileName)}/>}
+              {evidence&&<IconButton action="download" size="sm" busy={downloadingId===`${run.id}:${evidence.activityId}`} disabled={downloadingId===`${run.id}:${evidence.activityId}`} onClick={()=>void downloadPdf(run,evidence.activityId,evidence.fileName)} label={downloadingId===`${run.id}:${evidence.activityId}`?"Mengunduh...":"Download PDF"}/>}
+              {pendingEvidence(run).map(item=><Button variant="secondary" size="sm" key={item.activityId} busy={reprocessingId===`${run.id}:${item.activityId}`} disabled={running||reprocessingId===`${run.id}:${item.activityId}`} onClick={()=>void retryEvidence(run,item.activityId)}>Proses Ulang Bukti</Button>)}
             </div></td>
           </tr>;
         })}</tbody>
@@ -440,7 +461,7 @@ export default function ClientSimulatorPanel({state,api,reload,setError,setNotic
     </section>
 
     {preview&&<PdfPreview runId={preview.runId} activityId={preview.activityId} fileName={preview.fileName} confirmCrossUser={preview.confirmCrossUser===true} onClose={()=>setPreview(null)}/>}
-    {testingError&&<div className="modal-backdrop error-layer"><section className="card edit-modal error-dialog" role="alertdialog" aria-modal="true" aria-labelledby="sim-error-title"><div className="modal-header"><ModalBackButton onClick={()=>setTestingError(null)}/><div><h2 id="sim-error-title">{testingError.summary}</h2></div><button type="button" className="close-button" aria-label="Tutup dialog" title="Tutup dialog" onClick={()=>setTestingError(null)}><UiIcon name="close"/></button></div><div className="modal-body"><dl><div><dt>Penjelasan</dt><dd>{testingError.technical}</dd></div><div><dt>Saran</dt><dd>{testingError.suggestion}</dd></div></dl></div><div className="modal-footer"><button type="button" className="secondary-button" onClick={()=>setTestingError(null)}>Tutup</button></div></section></div>}
+    {testingError&&<div className="modal-backdrop error-layer"><section className="card edit-modal error-dialog" role="alertdialog" aria-modal="true" aria-labelledby="sim-error-title"><div className="modal-header"><ModalBackButton onClick={()=>setTestingError(null)}/><div><h2 id="sim-error-title">{testingError.summary}</h2></div><button type="button" className="close-button" aria-label="Tutup dialog" title="Tutup dialog" onClick={()=>setTestingError(null)}><UiIcon name="close"/></button></div><div className="modal-body"><dl><div><dt>Penjelasan</dt><dd>{testingError.technical}</dd></div><div><dt>Saran</dt><dd>{testingError.suggestion}</dd></div></dl></div><div className="modal-footer"><Button variant="secondary" onClick={()=>setTestingError(null)}>Tutup</Button></div></section></div>}
     {selectedRun&&<ClientSimulatorDetailModal
       run={selectedRun}
       running={running}
@@ -491,6 +512,6 @@ function ClientSimulatorDetailModal({run,running,reprocessingId,downloadingId,on
       <details className="json-fold" open><summary>Request JSON</summary><pre className="snippet-code">{JSON.stringify(run.request,null,2)}</pre></details>
       <details className="json-fold" open><summary>Response JSON</summary><pre className="snippet-code">{JSON.stringify(run.response,null,2)}</pre></details>
     </div>
-    <div className="modal-footer"><div className="inline-actions">{pending.map(item=><button type="button" className="secondary-button" key={item.activityId} disabled={running||!!reprocessingId} onClick={()=>onRetryEvidence(item.activityId)}>{reprocessingId===`${run.id}:${item.activityId}`?"Mengambil bukti...":"Proses Ulang Bukti"}</button>)}{pdfs.filter(item=>item.pdfReady&&officialActivity(item.activityId)).map(item=><IconButton action="preview" key={`pv-${item.activityId}`} disabled={!!downloadingId} onClick={()=>onPreview(item.activityId,item.fileName)}/>)}{pdfs.filter(item=>item.pdfReady&&officialActivity(item.activityId)).map(item=><IconButton action="download" key={`dl-${item.activityId}`} disabled={downloadingId===`${run.id}:${item.activityId}`} onClick={()=>onDownloadPdf(item.activityId,item.fileName)} title={downloadingId===`${run.id}:${item.activityId}`?"Mengunduh...":"Download PDF"} aria-label={downloadingId===`${run.id}:${item.activityId}`?"Mengunduh":"Download PDF"}/>)}</div><button type="button" className="secondary-button" onClick={onClose}>Tutup</button><button type="button" className="primary-button" onClick={onDownloadJson}>Download JSON</button></div>
+    <div className="modal-footer"><div className="inline-actions">{pending.map(item=><Button variant="secondary" size="sm" key={item.activityId} busy={reprocessingId===`${run.id}:${item.activityId}`} disabled={running||!!reprocessingId} onClick={()=>onRetryEvidence(item.activityId)}>Proses Ulang Bukti</Button>)}{pdfs.filter(item=>item.pdfReady&&officialActivity(item.activityId)).map(item=><IconButton action="preview" size="sm" key={`pv-${item.activityId}`} disabled={!!downloadingId} onClick={()=>onPreview(item.activityId,item.fileName)}/>)}{pdfs.filter(item=>item.pdfReady&&officialActivity(item.activityId)).map(item=><IconButton action="download" size="sm" key={`dl-${item.activityId}`} busy={downloadingId===`${run.id}:${item.activityId}`} disabled={downloadingId===`${run.id}:${item.activityId}`} onClick={()=>onDownloadPdf(item.activityId,item.fileName)} label={downloadingId===`${run.id}:${item.activityId}`?"Mengunduh...":"Download PDF"}/>)}</div><Button variant="secondary" onClick={onClose}>Tutup</Button><Button onClick={onDownloadJson}>Download JSON</Button></div>
   </div></div>, document.body);
 }

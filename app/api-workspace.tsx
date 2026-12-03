@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api, HistoryFilters, Run, State } from "./model";
 import { can } from "./privileges";
 import { operatorLabel, useHistory } from "./use-history";
+import Button from "./button";
 import UiIcon from "./ui-icon";
 import IconButton from "./icon-button";
 import HistoryFilter from "./history-filter";
@@ -13,14 +14,14 @@ import { rangeForPeriod } from "./history-period";
 import { HistoryPager, HistoryToolbar } from "./testing-shared";
 import AppModal from "./app-modal";
 import type { Scenario } from "./service-scenarios";
+import { FunctionRunner, FunctionResult, functionResultText, type FunctionEntry, type FunctionOutput } from "./workspace-function";
 import WorkspaceScenarios, { type WorkspaceHeader } from "./workspace-scenarios";
 import ApiServiceDocumentation, { type RequestHeaderField } from "./api-service-documentation";
 import ApiRequestDiagnostics, { type ApiDiagnosticData, type ApiRequestMetadata, type ApiTransportError } from "./api-request-diagnostics";
 import { useFocusedRun, useHistoryFocus, type WorkspaceFocus } from "./workspace-focus";
 export type ParamField = { name: string; in: "query" | "path"; dataType: string; required: boolean; editable: boolean; defaultValue: string; description: string };
 type Service = {
-  id: string; code: string; name: string; method: string; endpoint: string;
-  active: boolean;
+  id: string; name: string; method: string; endpoint: string;
   headers: RequestHeaderField[]; parameters: ParamField[]; headerDefinitions?: WorkspaceHeader[];
   body: { mode: string; template: string; editable: boolean };
   authType: string; scripts: { fn: string; header: string }[];
@@ -74,11 +75,14 @@ function diagnosticFromRun(run: Run): ApiDiagnosticData {
 }
 
 export default function ApiWorkspacePanel({ state, api, setError, setNotice, focus = null }: { state: State; api: Api; setError: (value: string) => void; setNotice: (value: string) => void; focus?: WorkspaceFocus | null }) {
+  const [lastResult, setLastResult] = useState<{ id: string; version: string; output: FunctionOutput } | null>(null);
+  const [functions, setFunctions] = useState<FunctionEntry[]>([]);
   const [services, setServices] = useState<Service[]>([]);
   const [searchFocused, setSearchFocused] = useState(false);
   const [query, setQuery] = useState("");
   const [catalogBusy, setCatalogBusy] = useState(true);
   const [catalogError, setCatalogError] = useState("");
+  const [openGroups, setOpenGroups] = useState<{ function: boolean; service: boolean }>({ function: false, service: false });
   const catalogVersion = useRef(0);
   const [selectedId, setSelectedId] = useState("");
   const [tab, setTab] = useState<"Request" | "History">("Request");
@@ -111,7 +115,10 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice, foc
     setCatalogError("");
     try {
       const data = await api("workspaceCatalog");
-      if (version === catalogVersion.current) setServices((data.services as Service[]) ?? []);
+      if (version === catalogVersion.current) {
+        setServices((data.services as Service[]) ?? []);
+        setFunctions((data.functions as FunctionEntry[]) ?? []);
+      }
     } catch (error) {
       if (version === catalogVersion.current) setCatalogError((error as Error).message);
     } finally {
@@ -124,12 +131,16 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice, foc
     return () => window.clearTimeout(timer);
   }, [load]);
 
-  const visible = services.filter(item => (!query || `${item.name} ${item.code} ${item.method} ${item.endpoint}`.toLowerCase().includes(query.toLowerCase())));
+  const visible = services.filter(item => (!query || `${item.name} ${item.method} ${item.endpoint}`.toLowerCase().includes(query.toLowerCase())));
+  const visibleFunctions = functions.filter(item => item.name.toLowerCase().includes(query.toLowerCase()));
+  const selectedFunction = functions.find(item => item.id === selectedId);
+  const resultSource = lastResult && functions.find(f => f.id === lastResult.id && f.updatedAt === lastResult.version);
   const selected = services.find(item => item.id === selectedId) ?? null;
 
-  function choose(service: Service) {
-    if (selected?.id === service.id) return;
+  function choose(service: { id: string }) {
+    if (selectedId === service.id) return;
     setUncertainId("");
+    setLastResult(null);
     setSelectedId(service.id);
     setDocsOpen(false);
     setFocusScenario("");
@@ -139,8 +150,9 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice, foc
 
   function refreshActiveTab() {
     if (tab === "Request") {
+      if (selectedFunction) setLastResult(null);
       setResetToken(value => value + 1);
-      setNotice("Nilai pengujian dikembalikan ke bawaan skenario.");
+      setNotice(selectedFunction ? "Input Function dikosongkan." : "Nilai pengujian dikembalikan ke bawaan skenario.");
       return;
     }
     setSelectedRun(null);
@@ -148,14 +160,14 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice, foc
     setNotice("History dimuat ulang.");
   }
 
-  async function runScenario(scenarioId: string, headerOverrides: Record<string, string>, params: Record<string, string>, body: string | undefined, disabledHeaderIds: string[]) {
+  async function runScenario(scenarioId: string, headerOverrides: Record<string, string>, params: Record<string, string>, body: string | undefined) {
     if (!selected) throw Error("Pilih service.");
     const executionId = crypto.randomUUID();
     setUncertainId("");
     setSending(true);
     setError("");
     try {
-      const response = await api("workspaceExecute", { executionId, serviceId: selected.id, scenarioId, headerOverrides, disabledHeaderIds, ...(Object.keys(params).length ? { params } : {}), ...(body !== undefined ? { body } : {}) });
+      const response = await api("workspaceExecute", { executionId, serviceId: selected.id, scenarioId, headerOverrides, ...(Object.keys(params).length ? { params } : {}), ...(body !== undefined ? { body } : {}) });
       return response;
     } catch (error) {
       if(error instanceof ApiError && error.status<500 && error.status!==409)throw error;
@@ -188,17 +200,41 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice, foc
 
   return <div className="workspace-layout service-layout">
     <section className="card workspace-panel workspace-sidebar" aria-label="API Service">
-      <div className="section-header"><div><h2>API Service</h2></div><IconButton action="refresh" label="Muat service" disabled={catalogBusy || sending} onClick={() => void load()} /></div>
+      <div className="section-header"><div><h2>Katalog Workspace</h2></div><IconButton action="refresh" label="Muat service" disabled={catalogBusy || sending} onClick={() => void load()} /></div>
       <form className="workspace-search" role="search" aria-label="Pencarian service" autoComplete="off" onSubmit={event => event.preventDefault()}><UiIcon name="search" /><input aria-label="Cari service" type="search" name="workspace-service-search" autoComplete="off" autoCorrect="off" spellCheck={false}
         readOnly={!searchFocused} onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
         value={query} onChange={event => { if (event.currentTarget === document.activeElement) setQuery(event.currentTarget.value); }} placeholder="Cari service" /></form>
       <div className="workspace-tree" aria-busy={catalogBusy}>
-        {visible.map(service => <button key={service.id} type="button" className={`service-pick ${service.id === selectedId ? "active" : ""} ${service.active ? "" : "inactive"}`.trim()} aria-pressed={service.id === selectedId} disabled={sending} onClick={() => choose(service)}>
-          <span className={`method-label method-${service.method.toLowerCase()}`}>{service.method}</span>
-          <span><strong>{service.name}</strong><small>{service.code}{service.active ? "" : " · Nonaktif"}</small></span>
-        </button>)}
+        {functions.length > 0 && <div className="catalog-group">
+          <button type="button" className={`catalog-group-toggle${openGroups.function || (!!query.trim() && visibleFunctions.length > 0) ? " open" : ""}`}
+            aria-expanded={openGroups.function || (!!query.trim() && visibleFunctions.length > 0)}
+            onClick={() => setOpenGroups(current => ({ ...current, function: !current.function }))}>
+            <span className="catalog-group-title">Function</span>
+            <span className="catalog-group-meta"><span className="catalog-group-count">{visibleFunctions.length}</span><UiIcon name="chevronDown" size={15} className="catalog-group-chevron" /></span>
+          </button>
+          {(openGroups.function || (!!query.trim() && visibleFunctions.length > 0)) && <div className="catalog-group-items">
+            {visibleFunctions.length > 0 ? visibleFunctions.map(entry => <button key={entry.id} type="button" className={`service-pick ${entry.id === selectedId ? "active" : ""}`.trim()} aria-pressed={entry.id === selectedId} disabled={sending} onClick={() => choose(entry)}>
+              <span className="method-label method-function">Function</span>
+              <span className="service-pick-name"><strong>{entry.name}</strong></span>
+            </button>) : <p className="empty-note">Tidak ada Function yang cocok.</p>}
+          </div>}
+        </div>}
+        {services.length > 0 && <div className="catalog-group">
+          <button type="button" className={`catalog-group-toggle${openGroups.service || (!!query.trim() && visible.length > 0) ? " open" : ""}`}
+            aria-expanded={openGroups.service || (!!query.trim() && visible.length > 0)}
+            onClick={() => setOpenGroups(current => ({ ...current, service: !current.service }))}>
+            <span className="catalog-group-title">Service</span>
+            <span className="catalog-group-meta"><span className="catalog-group-count">{visible.length}</span><UiIcon name="chevronDown" size={15} className="catalog-group-chevron" /></span>
+          </button>
+          {(openGroups.service || (!!query.trim() && visible.length > 0)) && <div className="catalog-group-items">
+            {visible.length > 0 ? visible.map(service => <button key={service.id} type="button" className={`service-pick ${service.id === selectedId ? "active" : ""}`.trim()} aria-pressed={service.id === selectedId} disabled={sending} onClick={() => choose(service)}>
+              <span className={`method-label method-${service.method.toLowerCase()}`}>{service.method}</span>
+              <span className="service-pick-name"><strong>{service.name}</strong></span>
+            </button>) : <p className="empty-note">Tidak ada service yang cocok.</p>}
+          </div>}
+        </div>}
         {catalogError && <p className="field-error" role="alert">{catalogError}</p>}
-        {!visible.length && !catalogError && <p className="empty-note" role="status">{catalogBusy ? "Memuat service…" : query ? "Tidak ada service yang cocok dengan filter." : "Belum ada service untuk akun ini."}</p>}
+        {!visible.length && !visibleFunctions.length && !catalogError && <p className="empty-note" role="status">{catalogBusy ? "Memuat service…" : query ? "Tidak ada service yang cocok dengan filter." : "Belum ada service untuk akun ini."}</p>}
       </div>
     </section>
 
@@ -207,28 +243,29 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice, foc
         <div className="tabs" role="tablist" onKeyDown={navigateTabs} aria-label="API Workspace">
           {(["Request", "History"] as const).map(item => <button key={item} type="button" role="tab" tabIndex={tab === item ? 0 : -1} aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => { setSelectedRun(null); setTab(item); }}>{item}</button>)}
         </div>
-        <IconButton action="refresh" label={tab === "Request" ? "Reset form request" : "Refresh history"} disabled={sending || (tab === "Request" ? !selected : historyView.loading)} onClick={refreshActiveTab} />
+        <IconButton action={tab === "Request" ? "reset" : "refresh"} label={tab === "Request" ? "Reset form request" : "Refresh history"} disabled={sending || (tab === "Request" ? (!selected && !selectedFunction) : historyView.loading)} onClick={refreshActiveTab} />
       </div>
-      {tab === "Request" && !selected && <div className="workspace-empty"><UiIcon name="workspace" size={28} /><strong>Pilih API Service</strong><span>Pilih layanan dari katalog untuk membuka skenario pengujian.</span></div>}
+      {tab === "Request" && !selected && !selectedFunction && <div className="workspace-empty"><UiIcon name="workspace" size={28} /><strong>Pilih service atau Function</strong><span>Pilih entri dari katalog untuk mulai menguji.</span></div>}
+      {tab === "Request" && selectedFunction && <FunctionRunner key={[selectedFunction.id, selectedFunction.updatedAt, resetToken].join("-")} entry={selectedFunction} api={api} onResult={output => setLastResult(output ? { id: selectedFunction.id, version: selectedFunction.updatedAt, output } : null)} />}
+      {tab === "Request" && selectedFunction && resultSource && lastResult && selectedFunction.id === resultSource.id && <FunctionResult key={resultSource.id + functionResultText(lastResult.output)} name={resultSource.name} output={lastResult.output} onClear={() => setLastResult(null)} />}
       {selected && <div className="workspace-request" hidden={tab !== "Request"}>
-        <div className="workspace-request-heading"><div><h2>{selected.name}</h2><p>{selected.code}</p></div><div className="inline-actions"><span className={`status-badge ${selected.active ? "passed" : "skipped"}`}>{selected.active ? "Aktif" : "Nonaktif"}</span><button type="button" className="secondary-button" onClick={() => setDocsOpen(true)}>Dokumentasi</button></div></div>
+        <div className="workspace-request-heading"><div><h2>{selected.name}</h2></div><div className="inline-actions"><Button variant="secondary" onClick={() => setDocsOpen(true)}>Dokumentasi</Button></div></div>
         <div className="workspace-url">
           <span className={`method-label method-${selected.method.toLowerCase()}`}>{selected.method}</span>
           <code className="endpoint-value">{selected.endpoint}</code>
         </div>
-        {!selected.active && <p className="form-error" role="status">Service sudah ditetapkan ke akun ini, tetapi belum dapat dijalankan sampai Admin mengaktifkannya.</p>}
-        {uncertainId && <div role="status"><p>Periksa History untuk ID eksekusi {uncertainId} sebelum mencoba lagi.</p><button className="secondary-button" type="button" onClick={async()=>{
+        {uncertainId && <div role="status"><p>Periksa History untuk ID eksekusi {uncertainId} sebelum mencoba lagi.</p><Button variant="secondary" onClick={async()=>{
           try { const result=await api("getRun",{id:uncertainId}); setSelectedRun(result.run as Run); }
           catch(error){setError((error as Error).message);}
-        }}>Periksa hasil tersimpan</button></div>}
-        <WorkspaceScenarios key={selected.id} parameters={selected.parameters} headers={selected.headerDefinitions ?? []} scenarios={selected.response.scenarios ?? []} bodyMode={selected.body.mode} bodyTemplate={selected.body.template} active={selected.active} sending={sending} focusId={focusScenario} resetToken={resetToken} profile={null} onRun={runScenario} onError={setError} />
+        }}>Periksa hasil tersimpan</Button></div>}
+        <WorkspaceScenarios key={selected.id} parameters={selected.parameters} headers={selected.headerDefinitions ?? []} scenarios={selected.response.scenarios ?? []} bodyMode={selected.body.mode} bodyTemplate={selected.body.template} sending={sending} focusId={focusScenario} resetToken={resetToken} profile={null} onRun={runScenario} onError={setError} />
       </div>}
       {tab === "History" && <div>
         <div className="section-header"><div><h3>History</h3><p>{historyView.total} hasil</p></div><HistoryToolbar query={historySearch} onQuery={value => { setHistorySearch(value); setHistoryOffset(0); }} placeholder="Cari service atau endpoint" /></div>
         <HistoryFilter value={historyRange} onChange={range => { setHistoryRange(range); setHistoryOffset(0); }} filters={historyFilters} onFiltersChange={filters => { setHistoryFilters(filters); setHistoryOffset(0); }} isAdmin={can(state.user, "history", "view_all")} pageSize={historyPageSize} pageSizeBusy={historyView.loading} onPageSizeChange={size => { setHistoryPageSize(size); setHistoryOffset(0); }} statusOptions={[{ value: "PASSED", label: "PASSED" }, { value: "FAILED", label: "FAILED" }, { value: "COMPLETED", label: "COMPLETED" }, { value: "AUTOMATION_ERROR", label: "AUTOMATION_ERROR" }]} />
         {historyView.error && <p role="alert" className="field-error">{historyView.error}</p>}
         <div className="table-wrap" tabIndex={0} role="region" aria-label="History API Workspace" aria-busy={historyView.loading}><table><thead><tr><th>Waktu</th><th>Service</th><th>HTTP</th><th>Hasil</th><th>Aksi</th></tr></thead><tbody>
-          {historyView.runs.map(run => { const context = runContext(run); const transport = runTransportError(run); return <tr key={run.id} className={transport ? "history-error-row" : ""}><td>{new Date(run.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}<span className="cell-caption">{operatorLabel(run).text}</span></td><td>{String(context.method || "")} {String(context.service || "-")}<span className="cell-caption">{String(context.endpoint || "-")}</span>{!!context.scenarioName && <span className="cell-caption">{String(context.scenarioName)}</span>}</td><td>{run.http_status ?? "-"}<span className="cell-caption">{run.duration_ms ?? 0} ms</span></td><td><span className={`status-badge ${run.status.toLowerCase()}`}>{run.status === "UNCONFIRMED" ? "Hasil belum terkonfirmasi" : run.status}</span>{run.status === "UNCONFIRMED" && <small>{run.notes} ID {run.id}</small>}{transport && <span className="cell-caption history-transport-error">{transport.code ? `${transport.code} · ` : ""}{transport.text}</span>}</td><td><div className="history-row-actions"><IconButton action="download" disabled={run.status === "UNCONFIRMED"} label={`Unduh bukti ${String(context.service || run.id)}`} onClick={() => void downloadEvidence(run)} /><IconButton action="detail" label={`Detail testing ${String(context.service || run.id)}`} onClick={() => setSelectedRun(run)} /></div></td></tr>; })}
+          {historyView.runs.map(run => { const context = runContext(run); const transport = runTransportError(run); return <tr key={run.id} className={transport ? "history-error-row" : ""}><td>{new Date(run.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}<span className="cell-caption">{operatorLabel(run).text}</span></td><td>{String(context.method || "")} {String(context.service || "-")}<span className="cell-caption">{String(context.endpoint || "-")}</span>{!!context.scenarioName && <span className="cell-caption">{String(context.scenarioName)}</span>}</td><td>{run.http_status ?? "-"}<span className="cell-caption">{run.duration_ms ?? 0} ms</span></td><td><span className={`status-badge ${run.status.toLowerCase()}`}>{run.status === "UNCONFIRMED" ? "Hasil belum terkonfirmasi" : run.status}</span>{run.status === "UNCONFIRMED" && <small>{run.notes} ID {run.id}</small>}{transport && <span className="cell-caption history-transport-error">{transport.code ? `${transport.code} · ` : ""}{transport.text}</span>}</td><td><div className="history-row-actions"><IconButton action="download" size="sm" disabled={run.status === "UNCONFIRMED"} label={`Unduh bukti ${String(context.service || run.id)}`} onClick={() => void downloadEvidence(run)} /><IconButton action="detail" size="sm" label={`Detail testing ${String(context.service || run.id)}`} onClick={() => setSelectedRun(run)} /></div></td></tr>; })}
         </tbody></table>{!historyView.runs.length && <p className="empty-note">{historyView.loading ? "Memuat…" : "Belum ada history."}</p>}</div>
         <HistoryPager offset={historyOffset} pageSize={historyPageSize} total={historyView.total} loading={historyView.loading} onOffset={setHistoryOffset} />
       </div>}
@@ -236,7 +273,7 @@ export default function ApiWorkspacePanel({ state, api, setError, setNotice, foc
     <AppModal open={docsOpen && !!selected} title={selected?.name ?? "Dokumentasi service"} description="Spesifikasi request" onClose={() => setDocsOpen(false)} size="xl">
       {selected && <ApiServiceDocumentation service={selected} showSwagger onTryScenario={sending ? undefined : id => { setFocusScenario(id); setDocsOpen(false); }} />}
     </AppModal>
-    <AppModal open={!!selectedRun} title="Detail diagnosis" description={selectedRun ? `${String(runContext(selectedRun).method || "")} ${String(runContext(selectedRun).service || selectedRun.notes)}` : undefined} onClose={() => setSelectedRun(null)} size="xl" footer={selectedRun ? <div className="history-detail-actions"><button type="button" className="secondary-button" disabled={selectedRun.status==="UNCONFIRMED"} onClick={() => void downloadEvidence(selectedRun)}>Unduh bukti</button><button type="button" className="primary-button" onClick={() => setSelectedRun(null)}>Selesai</button></div> : undefined}>
+    <AppModal open={!!selectedRun} title="Detail diagnosis" description={selectedRun ? `${String(runContext(selectedRun).method || "")} ${String(runContext(selectedRun).service || selectedRun.notes)}` : undefined} onClose={() => setSelectedRun(null)} size="xl" footer={selectedRun ? <div className="history-detail-actions"><Button variant="secondary" disabled={selectedRun.status==="UNCONFIRMED"} onClick={() => void downloadEvidence(selectedRun)}>Unduh bukti</Button><Button onClick={() => setSelectedRun(null)}>Selesai</Button></div> : undefined}>
       {selectedRun?.status === "UNCONFIRMED" && <div><strong>Hasil belum terkonfirmasi</strong><p>{selectedRun.notes}</p><p>ID eksekusi <code>{selectedRun.id}</code></p></div>}
       {selectedRun && selectedRun.status !== "UNCONFIRMED" && <><HistoryScenario run={selectedRun} /><ApiRequestDiagnostics data={diagnosticFromRun(selectedRun)} /><details className="json-fold"><summary>Response tersimpan</summary><pre className="snippet-code">{JSON.stringify(selectedRun.response, null, 2)}</pre></details></>}
     </AppModal>

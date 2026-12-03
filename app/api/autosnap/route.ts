@@ -29,6 +29,7 @@ async function forward(request:NextRequest){
   // Vercel overwrites its own forwarded IP header; never forward client proxy headers.
   headers.set("X-AutoSnap-Client-IP",process.env.VERCEL?request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim()??"unknown":"local");
   const cookie=request.headers.get("cookie");if(cookie)headers.set("Cookie",cookie);
+  const userAgent=request.headers.get("user-agent");if(userAgent)headers.set("User-Agent",userAgent);
   const configuredTimeout=Number(process.env.AUTOSNAP_PROXY_TIMEOUT_MS??(process.env.VERCEL?280000:600000));
   const postTimeout=Number.isFinite(configuredTimeout)?Math.max(180000,configuredTimeout):280000;
   // Return a useful JSON timeout before the 300-second Vercel function deadline.

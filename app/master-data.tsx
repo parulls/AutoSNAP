@@ -8,6 +8,7 @@ import DocumentationImport from "./documentation-import";
 import ConnectionForm from "./connection-form";
 import DevSiteClientDetail from "./dev-site-client-detail";
 import SimProviderDetail from "./sim-provider-detail";
+import AppModal from "./app-modal";
 import type { Api, Item, State } from "./model";
 import PasswordInput from "./password-input";
 import { can } from "./privileges";
@@ -31,6 +32,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   const [documentedEndpoint, setDocumentedEndpoint] = useState<Item | null>(null);
   const [detailSiteId, setDetailSiteId] = useState("");
   const [detailProviderId, setDetailProviderId] = useState(initialProviderId);
+  const [detailSnapUser, setDetailSnapUser] = useState<Item | null>(null);
   const [serviceReloadToken, setServiceReloadToken] = useState(0);
   const [draft, setDraft] = useState({ name: "", parentId: "", data: {} as Record<string, unknown> });
   const [busy, setBusy] = useState(false);
@@ -268,7 +270,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
   const hasSaved = (key: string) => Boolean(editing && editing !== "new" && editing.data[key]);
 
   const addDisabled = busy || ((kind === "dev_site" || kind === "endpoint") && !users.length);
-  const columns = ["NAMA", "DETAIL", "DIPERBARUI", ...(canMutate ? ["AKSI"] : [])];
+  const columns = ["NAMA", "DETAIL", "DIPERBARUI", "AKSI"];
   const providerName = providers.find((provider) => provider.id === serviceEditor?.providerId)?.name ?? detailProvider?.name ?? "Penyedia";
 
   return <section className="card master-card">
@@ -335,8 +337,8 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
             </select>
           </label>
           <PageSizeSelect pageSize={pageSize} busy={listBusy || refreshing} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
-          <IconButton action="refresh" disabled={refreshing || listBusy || busy} onClick={() => void refreshSubmodule()} title={refreshing ? "Memuat..." : `Refresh ${labels[kind]}`} aria-label={refreshing ? "Memuat" : `Refresh ${labels[kind]}`} />
-          {canCreate && <IconButton action="add" tone="primary" disabled={addDisabled || refreshing} onClick={openAdd} label={`Tambah ${labels[kind]}`} title={`Tambah ${labels[kind]}`} aria-label={`Tambah ${labels[kind]}`} />}
+          <IconButton action="refresh" busy={refreshing} disabled={refreshing || listBusy || busy} onClick={() => void refreshSubmodule()} label={refreshing ? "Memuat..." : `Refresh ${labels[kind]}`} />
+          {canCreate && <IconButton action="add" disabled={addDisabled || refreshing} onClick={openAdd} label={`Tambah ${labels[kind]}`} />}
         </div>
       }
       footer={<PaginationBar page={page} pageSize={pageSize} total={total} busy={listBusy || refreshing} onPageChange={setPage} />}
@@ -350,29 +352,61 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
           <td><strong>{item.name}</strong>{incomplete && <span className="cell-caption">Belum dilengkapi</span>}</td>
           <td className="detail-cell">{kind === "snap_user" ? (value(item, "email") || "-") : kind === "dev_site" ? <>{incomplete ? "Pilih Lengkapi untuk menghubungkan User SNAP" : users.find((x) => x.id === value(item, "defaultUserId"))?.name ?? "-"}<span className="cell-caption">{[incomplete ? "Client tersimpan" : "ASPI Sandbox", fieldOf(siteClient, "channelId") && `CHANNEL-ID ${fieldOf(siteClient, "channelId")}`, fieldOf(siteClient, "deviceId") && `X-DEVICE-ID ${fieldOf(siteClient, "deviceId")}`].filter(Boolean).join(" · ")}</span></> : kind === "sim_provider" ? <>{value(item, "baseUrl") || "-"}<span className="cell-caption">{[value(item, "channelId") && `CHANNEL-ID ${value(item, "channelId")}`, value(item, "deviceId") && `X-DEVICE-ID ${value(item, "deviceId")}`, value(item, "partnerId") && `X-PARTNER-ID ${value(item, "partnerId")}`].filter(Boolean).join(" · ") || "Header identitas belum diisi"}</span><span className="cell-caption">AT {String(item.data.signatureAccessTokenMode ?? "FUNCTION")} · SVC {String(item.data.signatureServiceMode ?? "FUNCTION")} · {linkedSim.length} service</span></> : <>{[value(item, "method"), value(item, "path")].filter(Boolean).join(" ") || "-"}<span className="cell-caption">{value(item, "portalUrl") || "URL Aplikasi Pengujian belum diisi"}</span><span className="cell-caption">{linkedServices.map((service) => service.name).join(" · ") || "Belum ada konfigurasi layanan"}</span></>}</td>
           <td>{new Date(item.updatedAt).toLocaleDateString("id-ID")}</td>
-          {canMutate && <td><div className="inline-actions">
-            {kind === "dev_site" && !incomplete && <IconButton action="detail" disabled={busy} onClick={() => setDetailSiteId(item.id)} />}
-            {kind === "endpoint" && <IconButton action="detail" label={`Detail ${item.name}`} title="Detail dokumentasi endpoint" onClick={() => setDocumentedEndpoint(item)} />}
-            {kind === "sim_provider" && <IconButton action="detail" disabled={busy} onClick={() => setDetailProviderId(item.id)} />}
-            {kind === "endpoint"
+          <td><div className="inline-actions">
+            {kind === "snap_user" && <IconButton action="detail" size="sm" label={`Detail ${item.name}`} disabled={busy} onClick={() => setDetailSnapUser(item)} />}
+            {kind === "dev_site" && !incomplete && <IconButton action="detail" size="sm" disabled={busy} onClick={() => setDetailSiteId(item.id)} />}
+            {kind === "endpoint" && <IconButton action="detail" size="sm" label={`Detail ${item.name}`} title="Detail dokumentasi endpoint" onClick={() => setDocumentedEndpoint(item)} />}
+            {kind === "sim_provider" && <IconButton action="detail" size="sm" disabled={busy} onClick={() => setDetailProviderId(item.id)} />}
+            {canMutate && (kind === "endpoint"
               ? linkedServices.length > 1
-                ? linkedServices.map((service) => <IconButton key={service.id} action="edit" label={`Edit ${service.name}`} title={`Edit ${service.name}`} disabled={busy || !canUpdate} onClick={() => setImporting({ endpoint: item, service })} />)
-                : <IconButton action="edit" disabled={busy || !canUpdate} onClick={() => setImporting({ endpoint: item, service: linkedServices[0] })} />
+                ? linkedServices.map((service) => <IconButton key={service.id} action="edit" size="sm" label={`Edit ${service.name}`} title={`Edit ${service.name}`} disabled={busy || !canUpdate} onClick={() => setImporting({ endpoint: item, service })} />)
+                : <IconButton action="edit" size="sm" disabled={busy || !canUpdate} onClick={() => setImporting({ endpoint: item, service: linkedServices[0] })} />
               : kind === "sim_provider"
-                ? canUpdate && <IconButton action="edit" disabled={busy} onClick={() => open(item)} />
-                : <IconButton action="edit" label={incomplete ? "Lengkapi" : "Edit"} title={incomplete ? "Lengkapi" : "Edit"} showLabel={incomplete} disabled={busy || !canUpdate} onClick={() => kind === "dev_site" ? setConnection(item) : open(item)} />}
-            {canDelete && <IconButton action="delete" tone="danger" disabled={busy} onClick={() => setPendingDelete(item)} />}
-          </div></td>}
+                ? canUpdate && <IconButton action="edit" size="sm" disabled={busy} onClick={() => open(item)} />
+                : <IconButton action="edit" size="sm" label={incomplete ? "Lengkapi" : "Edit"} title={incomplete ? "Lengkapi" : "Edit"} showLabel={incomplete} disabled={busy || !canUpdate} onClick={() => kind === "dev_site" ? setConnection(item) : open(item)} />)}
+            {canDelete && <IconButton action="delete" size="sm" disabled={busy} onClick={() => setPendingDelete(item)} />}
+          </div></td>
         </tr>;
       })}
     </DataTable>
 
     {kind === "endpoint" && <p className="helper">Dev Site Endpoint terpisah dari Penyedia Client Simulator. Kelola API Service Dev Site juga dari Detail Dev Site Client.</p>}
     {kind === "sim_provider" && <p className="helper">Client Secret dan Private Key disimpan terenkripsi. Kelola API Service dari tombol Detail pada penyedia.</p>}
+    {detailSnapUser && (() => {
+      const linkedSites = state.records.filter((row) => row.kind === "environment" && value(row, "defaultUserId") === detailSnapUser.id);
+      return (
+        <AppModal
+          open
+          size="md"
+          title={detailSnapUser.name}
+          description="Detail akun User SNAP untuk sesi portal ASPI."
+          labelledBy="snap-user-detail-title"
+          onClose={() => setDetailSnapUser(null)}
+          footer={
+            <div className="modal-footer-spread">
+              <div className="inline-actions">
+                {canUpdate && <IconButton action="edit" disabled={busy} label="Edit User SNAP" onClick={() => { const target = detailSnapUser; setDetailSnapUser(null); open(target); }} />}
+              </div>
+              <Button variant="secondary" onClick={() => setDetailSnapUser(null)}>Tutup</Button>
+            </div>
+          }
+        >
+          <section className="detail-summary" aria-label="Ringkasan User SNAP">
+            <dl>
+              <dt>Nama</dt><dd>{detailSnapUser.name}</dd>
+              <dt>Email portal ASPI</dt><dd>{value(detailSnapUser, "email") || "-"}</dd>
+              <dt>Password</dt><dd>{detailSnapUser.data.password ? "Tersimpan terenkripsi" : "Belum diisi"}</dd>
+              <dt>Dev Site Client</dt><dd>{linkedSites.length ? linkedSites.map((s) => s.name).join(", ") : "Belum terhubung"}</dd>
+              <dt>Diperbarui</dt><dd>{new Date(detailSnapUser.updatedAt).toLocaleString("id-ID")}</dd>
+            </dl>
+          </section>
+        </AppModal>
+      );
+    })()}
     {pendingDelete && <div className={`modal-backdrop ${detailProvider || detailSite || editing || serviceEditor || connection ? "confirm" : "nested"}`} onClick={(event) => { if (event.target === event.currentTarget && !busy) setPendingDelete(null); }}><div className="card edit-modal modal-md" role="dialog" aria-modal="true" aria-labelledby="delete-title" onClick={(event) => event.stopPropagation()}>
       <div className="modal-header"><ModalBackButton onClick={() => setPendingDelete(null)} disabled={busy} /><div><h2 id="delete-title">Konfirmasi Hapus</h2><p>{pendingDelete.name}</p></div><button type="button" className="close-button" aria-label="Tutup" title="Tutup" disabled={busy} onClick={() => setPendingDelete(null)}><UiIcon name="close" /></button></div>
       <div className="modal-body"><p>{deleteMessage(pendingDelete)}</p></div>
-      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={() => setPendingDelete(null)}>Batal</button><button type="button" className="danger-button" disabled={busy} onClick={() => void remove(pendingDelete)}>{busy ? "Menghapus..." : "Konfirmasi"}</button></div>
+      <div className="modal-footer"><Button variant="secondary" disabled={busy} onClick={() => setPendingDelete(null)}>Batal</Button><Button variant="danger" busy={busy} onClick={() => void remove(pendingDelete)}>Konfirmasi</Button></div>
     </div></div>}
 
     {editing && <div className={`modal-backdrop${detailProvider ? " nested" : ""}`}><form className="card edit-modal" onSubmit={save} role="dialog" aria-modal="true">
@@ -386,7 +420,7 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
         </div>
         <p className="helper form-footnote">* wajib diisi</p>
       </div>
-      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={() => { setEditing(null); setModalError(""); }}>Batal</button><Button type="submit" busy={busy}>Simpan</Button></div>
+      <div className="modal-footer"><Button variant="secondary" disabled={busy} onClick={() => { setEditing(null); setModalError(""); }}>Batal</Button><Button type="submit" busy={busy}>Simpan</Button></div>
     </form></div>}
 
     {serviceEditor && <div className="modal-backdrop nested" onClick={(event) => { if (event.target === event.currentTarget && !busy) requestCloseService(); }}><form className="card edit-modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="sim-service-title" onSubmit={saveService} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape" && !busy) { event.preventDefault(); requestCloseService(); } }}>
@@ -396,28 +430,32 @@ export default function MasterData({ state, api, reload, setError, setNotice, in
         <div className="form-grid">
           <label className="form-field"><span>Penyedia</span><input disabled value={providerName} aria-label="Penyedia Client Simulator" /></label>
           <label className="form-field"><span>Nama API Service *</span><input required maxLength={120} value={serviceDraft.name} onChange={(e) => setServiceDraft({ ...serviceDraft, name: e.target.value })} /></label>
-          <label className="form-field"><span>HTTP Method *</span><select required aria-label="HTTP Method" value={serviceDraft.method} onChange={(e) => setServiceDraft({ ...serviceDraft, method: e.target.value })}><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select></label>
-          <label className="form-field wide"><span>Endpoint *</span><input required value={serviceDraft.path} onChange={(e) => setServiceDraft({ ...serviceDraft, path: e.target.value })} placeholder="/api/v1.0/..." /></label>
+          <div className="form-row-method-url">
+            <label className="form-field"><span>HTTP Method *</span><select required aria-label="HTTP Method" value={serviceDraft.method} onChange={(e) => setServiceDraft({ ...serviceDraft, method: e.target.value })}><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select></label>
+            <label className="form-field"><span>Endpoint *</span><input required value={serviceDraft.path} onChange={(e) => setServiceDraft({ ...serviceDraft, path: e.target.value })} placeholder="/api/v1.0/..." /></label>
+          </div>
           <details className="advanced-settings wide">
             <summary>Body, override dan expected response</summary>
       <div className="form-grid">
-          <label className="form-field wide"><span>Default Request Body JSON</span><textarea rows={8} spellCheck={false} value={serviceDraft.defaultBody} onChange={(e) => setServiceDraft({ ...serviceDraft, defaultBody: e.target.value })} /></label>
-              <label className="form-field"><span>CHANNEL-ID</span><input maxLength={5} value={serviceDraft.channelId} onChange={(e) => setServiceDraft({ ...serviceDraft, channelId: e.target.value })} /></label>
+          <label className="form-field wide"><span>Default Request Body JSON</span><textarea className="code-editor" rows={8} spellCheck={false} value={serviceDraft.defaultBody} onChange={(e) => setServiceDraft({ ...serviceDraft, defaultBody: e.target.value })} /></label>
+              <div className="form-row-compact-3">
+                <label className="form-field"><span>CHANNEL-ID</span><input maxLength={5} value={serviceDraft.channelId} onChange={(e) => setServiceDraft({ ...serviceDraft, channelId: e.target.value })} /></label>
+                <label className="form-field"><span>Expected HTTP Status</span><input inputMode="numeric" maxLength={3} value={serviceDraft.expectedHttpStatus} onChange={(e) => setServiceDraft({ ...serviceDraft, expectedHttpStatus: e.target.value })} placeholder="200" /></label>
+                <label className="form-field"><span>Expected SNAP Response Code</span><input inputMode="numeric" maxLength={7} value={serviceDraft.expectedCode} onChange={(e) => setServiceDraft({ ...serviceDraft, expectedCode: e.target.value })} placeholder="2002700" /></label>
+              </div>
               <label className="form-field"><span>X-DEVICE-ID</span><input value={serviceDraft.deviceId} onChange={(e) => setServiceDraft({ ...serviceDraft, deviceId: e.target.value })} /></label>
               <label className="form-field"><span>X-PARTNER-ID</span><input maxLength={36} value={serviceDraft.partnerId} onChange={(e) => setServiceDraft({ ...serviceDraft, partnerId: e.target.value })} /></label>
-              <label className="form-field"><span>X-EXTERNAL-ID</span><input value={serviceDraft.externalId} onChange={(e) => setServiceDraft({ ...serviceDraft, externalId: e.target.value })} /></label>
-              <label className="form-field"><span>Expected HTTP Status</span><input value={serviceDraft.expectedHttpStatus} onChange={(e) => setServiceDraft({ ...serviceDraft, expectedHttpStatus: e.target.value })} /></label>
-              <label className="form-field"><span>Expected SNAP Response Code</span><input inputMode="numeric" maxLength={7} value={serviceDraft.expectedCode} onChange={(e) => setServiceDraft({ ...serviceDraft, expectedCode: e.target.value })} placeholder="2002700" /></label>
+              <label className="form-field wide"><span>X-EXTERNAL-ID</span><input value={serviceDraft.externalId} onChange={(e) => setServiceDraft({ ...serviceDraft, externalId: e.target.value })} /></label>
             </div>
           </details>
         </div>
         <p className="helper form-footnote">* wajib diisi · Field kosong memakai default penyedia · History Testing tidak berubah</p>
       </div>
-      <div className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={requestCloseService}>Batal</button><Button type="submit" busy={busy}>Simpan</Button></div>
+      <div className="modal-footer"><Button variant="secondary" disabled={busy} onClick={requestCloseService}>Batal</Button><Button type="submit" busy={busy}>Simpan</Button></div>
     </form></div>}
     {discardServiceOpen && <div className="modal-backdrop confirm" onClick={(event) => { if (event.target === event.currentTarget) setDiscardServiceOpen(false); }}><div className="card edit-modal modal-md" role="dialog" aria-modal="true" aria-labelledby="discard-service-title" onClick={(event) => event.stopPropagation()}>
       <div className="modal-header"><ModalBackButton onClick={() => setDiscardServiceOpen(false)} /><div><h2 id="discard-service-title">Buang perubahan?</h2><p>Form API Service masih berisi data yang belum disimpan.</p></div><button type="button" className="close-button" aria-label="Tutup" onClick={() => setDiscardServiceOpen(false)}><UiIcon name="close" /></button></div>
-      <div className="modal-footer"><button type="button" className="secondary-button" onClick={() => setDiscardServiceOpen(false)}>Batal</button><button type="button" className="danger-button" onClick={discardService}>Konfirmasi</button></div>
+      <div className="modal-footer"><Button variant="secondary" onClick={() => setDiscardServiceOpen(false)}>Batal</Button><Button variant="danger" onClick={discardService}>Konfirmasi</Button></div>
     </div></div>}
     {connection && <ConnectionForm nested={!!detailSite} client={selectedClient} environment={selectedSite} user={owner} users={users} api={api} reload={async () => { await reload(); await loadList(); }} onClose={() => setConnection(null)} onSaved={() => { setConnection(null); setNotice("Dev Site Client disimpan."); }} />}
     </>}

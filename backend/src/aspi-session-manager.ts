@@ -18,6 +18,7 @@ export function aspiPdfViewport(){
 }
 /** One portal login per SNAP user. The host is ignored so two environments cannot open two sessions for the same account. */
 export function aspiAccountLease(user:{data?:Record<string,unknown>},_environment?:string){
+  void _environment;
   const data=user.data??{};
   const identity=String(data.email??data.username??"").trim().toLowerCase();
   return sha256(`snap-user:${identity}`).slice(0,24);

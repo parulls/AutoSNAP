@@ -50,7 +50,7 @@ export async function listMasterData(db: DatabaseService, viewer: Viewer, input:
   const parentId = String(input.parentId ?? input.filterParentId ?? "").trim();
   const linkedOnly = input.linkedOnly === true;
   const linkedIds = Array.isArray(input.linkedServiceIds)
-    ? input.linkedServiceIds.map((id) => String(id)).filter((id) => /^[0-9a-f-]{8,}$/i.test(id)).slice(0, 200)
+    ? input.linkedServiceIds.map((id) => String(id).trim()).filter((id) => /^[A-Za-z0-9_-]{1,120}$/.test(id)).slice(0, 200)
     : [];
   const sort = String(input.sort ?? "updated_at_desc");
   const orderSql =
@@ -75,7 +75,7 @@ export async function listMasterData(db: DatabaseService, viewer: Viewer, input:
   }
 
   if ((kind === "sim_service" || kind === "service") && parentId) {
-    if (!/^[0-9a-f-]{8,}$/i.test(parentId)) throw { status: 400, error: "Filter induk tidak valid." };
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(parentId)) throw { status: 400, error: "Filter induk tidak valid." };
     params.push(parentId);
     where += ` AND parent_id=$${params.length}`;
   }

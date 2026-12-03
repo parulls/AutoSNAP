@@ -1,13 +1,14 @@
-import Button from "./button";
+import IconButton from "./icon-button";
 import { useEffect, useRef, useState } from "react";
 import CopyButton from "./copy-button";
+import JsonValueTable from "./json-value-table";
 import Tabs from "./tabs";
 import type { ParamField } from "./api-workspace";
 import UiIcon from "./ui-icon";
 import type { Scenario } from "./service-scenarios";
 import type { ApiTransportError } from "./api-request-diagnostics";
 
-export type WorkspaceHeader = { id: string; name: string; description?: string; sensitive?: boolean; configured?: boolean; editable?: boolean; value?: string; valueSource?: string; variable?: string; generator?: string };
+export type WorkspaceHeader = { id: string; name: string; description?: string; sensitive?: boolean; required?: boolean; visible?: boolean; configured?: boolean; editable?: boolean; value?: string; valueSource?: string; variable?: string; generator?: string };
 export type ProfilePreview = { id: string; name: string; values: Record<string, string>; secrets: string[] };
 type HeaderRow = { key: string; value: string };
 export type ScenarioRun = {
@@ -21,7 +22,7 @@ export type ScenarioRun = {
   bodyRedacted: boolean;
   transportError: ApiTransportError | null;
 };
-type Draft = { params: Record<string, string>; values: Record<string, string>; dirty: Record<string, true>; off: Record<string, true>; body: string };
+type Draft = { params: Record<string, string>; values: Record<string, string>; dirty: Record<string, true>; body: string };
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
@@ -41,7 +42,7 @@ function baseline(scenario: Scenario, header: WorkspaceHeader) {
 
 
 export default function WorkspaceScenarios({
-  headers, parameters, scenarios, bodyMode, bodyTemplate, active, sending, focusId, resetToken, profile,
+  headers, parameters, scenarios, bodyMode, bodyTemplate, sending, focusId, resetToken, profile,
   onRun, onError,
 }: {
   headers: WorkspaceHeader[];
@@ -49,12 +50,11 @@ export default function WorkspaceScenarios({
   scenarios: Scenario[];
   bodyMode: string;
   bodyTemplate: string;
-  active: boolean;
   sending: boolean;
   focusId: string;
   resetToken: number;
   profile: ProfilePreview | null;
-  onRun: (scenarioId: string, headerOverrides: Record<string, string>, params: Record<string, string>, body: string | undefined, disabledHeaderIds: string[]) => Promise<Record<string, unknown>>;
+  onRun: (scenarioId: string, headerOverrides: Record<string, string>, params: Record<string, string>, body: string | undefined) => Promise<Record<string, unknown>>;
   onError: (message: string) => void;
 }) {
   const [openIds, setOpenIds] = useState<string[]>([]);
@@ -62,7 +62,8 @@ export default function WorkspaceScenarios({
   const [seenReset, setSeenReset] = useState(resetToken);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [runs, setRuns] = useState<Record<string, ScenarioRun>>({});
-  const [responseTab, setResponseTab] = useState<Record<string, "header" | "body">>({});
+  const [responseTab, setResponseTab] = useState<Record<string, "body" | "header">>({});
+  const [fieldErrors, setFieldErrors] = useState<Record<string, Record<string, string>>>({});
   const [runningId, setRunningId] = useState("");
   const runLock = useRef(false);
   const alive = useRef(true);
@@ -70,7 +71,7 @@ export default function WorkspaceScenarios({
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
-  const emptyDraft: Draft = { values: {}, dirty: {}, off: {}, params: {}, body: bodyTemplate };
+  const emptyDraft: Draft = { values: {}, dirty: {}, params: {}, body: bodyTemplate };
   if (focusId !== seenFocus) {
     setSeenFocus(focusId);
     if (focusId) setOpenIds(ids => [...new Set([...ids, focusId])]);
@@ -81,31 +82,74 @@ export default function WorkspaceScenarios({
   }
 
   function draftFor(scenario: Scenario): Draft {
-    return drafts[scenario.id] ?? emptyDraft;
+    if (drafts[scenario.id]) return drafts[scenario.id];
+    const baseBody = typeof scenario.body === "string" && scenario.body.trim() ? scenario.body : bodyTemplate;
+    return { values: {}, dirty: {}, params: {}, body: baseBody };
   }
   function shown(scenario: Scenario, header: WorkspaceHeader, draft: Draft) {
     return draft.dirty[header.id] ? draft.values[header.id] ?? "" : baseline(scenario, header);
   }
+  function clearFieldError(scenarioId: string, key: string) {
+    setFieldErrors(current => {
+      const existing = current[scenarioId];
+      if (!existing || !existing[key]) return current;
+      const next = { ...existing };
+      delete next[key];
+      return { ...current, [scenarioId]: next };
+    });
+  }
+
   function change(scenario: Scenario, headerId: string, value: string) {
+    clearFieldError(scenario.id, `header:${headerId}`);
     setDrafts(current => {
       const draft = current[scenario.id] ?? emptyDraft;
       return { ...current, [scenario.id]: { ...draft, values: { ...draft.values, [headerId]: value }, dirty: { ...draft.dirty, [headerId]: true } } };
     });
   }
 
+  const visibleHeaders = headers.filter(header => header.visible !== false);
+
   async function run(scenario: Scenario) {
-    if (sending || runLock.current || !active) return;
+    if (sending || runLock.current) return;
+    const draft = draftFor(scenario);
+    const nextErrors: Record<string, string> = {};
+    let firstMessage = "";
+    for (const header of visibleHeaders) {
+      if (!header.required) continue;
+      const storedSecret = !header.valueSource && header.sensitive && (scenario.configuredValueIds?.includes(header.id) || (header.configured && !scenario.values));
+      const autoSource = header.valueSource === "generator" || header.valueSource === "profile";
+      const hasFallback = !draft.dirty[header.id] && (storedSecret || autoSource);
+      const currentValue = shown(scenario, header, draft).trim();
+      if (!hasFallback && !currentValue) {
+        const message = `Header wajib (${header.name}) belum diisi. Isi nilai ${header.name} sebelum menjalankan request.`;
+        nextErrors[`header:${header.id}`] = message;
+        if (!firstMessage) firstMessage = message;
+      }
+    }
+    for (const param of parameters) {
+      if (!param.required) continue;
+      const value = (draft.params[param.name] ?? param.defaultValue ?? "").trim();
+      if (!value) {
+        const message = `Parameter wajib (${param.name}) belum diisi. Isi nilai ${param.name} sebelum menjalankan request.`;
+        nextErrors[`param:${param.name}`] = message;
+        if (!firstMessage) firstMessage = message;
+      }
+    }
+    if (firstMessage) {
+      setFieldErrors(current => ({ ...current, [scenario.id]: nextErrors }));
+      onError("");
+      return;
+    }
+    setFieldErrors(current => {
+      if (!current[scenario.id]) return current;
+      const next = { ...current };
+      delete next[scenario.id];
+      return next;
+    });
     runLock.current = true;
     setRunningId(scenario.id);
-    const draft = draftFor(scenario);
-    const headerOverrides = Object.fromEntries(Object.entries(draft.dirty).flatMap(([id]) => {
-      if (draft.off[id]) return [];
-      const header = headers.find(item => item.id === id);
-      const value = draft.values[id] ?? "";
-      if ((header?.valueSource === "generator" || header?.valueSource === "profile") && !value.trim()) return [];
-      return [[id, value]];
-    }));
-    const disabledHeaderIds = Object.keys(draft.off);
+    const visibleIds = new Set(visibleHeaders.map(header => header.id));
+    const headerOverrides = Object.fromEntries(Object.entries(draft.dirty).filter(([id]) => visibleIds.has(id)).map(([id]) => [id, draft.values[id] ?? ""]));
     setDrafts(current => {
       const next = current[scenario.id] ?? emptyDraft;
       const values = { ...next.values };
@@ -115,7 +159,7 @@ export default function WorkspaceScenarios({
     });
     try {
       const params = Object.fromEntries(parameters.map(param => [param.name, draft.params[param.name] ?? param.defaultValue ?? ""]));
-      const response = await onRun(scenario.id, headerOverrides, params, bodyMode === "none" ? undefined : draft.body, disabledHeaderIds);
+      const response = await onRun(scenario.id, headerOverrides, params, bodyMode === "none" ? undefined : draft.body);
       if (!alive.current) return;
       const listed = Array.isArray(response.headerRows) ? response.headerRows.filter(object).map(row => ({ key: String(row.key ?? ""), value: String(row.value ?? "") })) : [];
       const rows = listed.length || !object(response.headers) ? listed : Object.entries(response.headers).map(([key, value]) => ({ key, value: String(value ?? "") }));
@@ -145,7 +189,8 @@ export default function WorkspaceScenarios({
       const draft = draftFor(scenario);
       const result = runs[scenario.id];
       const tone = result?.status.toLowerCase() ?? "";
-      const tab = responseTab[scenario.id] ?? "header";
+      const tab = responseTab[scenario.id] ?? "body";
+      const scenarioErrors = fieldErrors[scenario.id] ?? {};
       const httpClass = httpExpectationClass(scenario.httpStatus);
       return <section key={scenario.id} className={`scenario-panel ${httpClass}${open ? " open" : ""}${runningId === scenario.id ? " is-running" : ""}`}>
         <button type="button" className="scenario-panel-toggle" aria-expanded={open} onClick={() => setOpenIds(ids => open ? ids.filter(id => id !== scenario.id) : [...ids, scenario.id])}>
@@ -158,49 +203,60 @@ export default function WorkspaceScenarios({
           <div className="scenario-panel-content">
             <section>
               <h3>Request header</h3>
-              {headers.length ? <div className="table-wrap"><table className="header-kv">
-                <thead><tr><th></th><th>Key</th><th>Value</th></tr></thead>
+              {visibleHeaders.length ? <div className="table-wrap"><table className="header-kv">
+                <thead><tr><th>Key</th><th>Value</th></tr></thead>
                 <tbody>
-                  {headers.map(header => {
+                  {visibleHeaders.map(header => {
                     const secret = header.valueSource === "profile" && !!header.variable && profile?.secrets.includes(header.variable);
                     const preview = header.valueSource === "profile" && header.variable && !secret ? profile?.values[header.variable] : "";
+                    const storedSecret = !header.valueSource && header.sensitive && (scenario.configuredValueIds?.includes(header.id) || (header.configured && !scenario.values));
+                    const autoSource = header.valueSource === "generator" || header.valueSource === "profile";
                     const placeholder = header.valueSource === "generator" && !draft.dirty[header.id] ? "Otomatis"
                       : header.valueSource === "profile" && !draft.dirty[header.id] ? (secret ? "Dikelola sistem" : "Kosong")
                       : header.valueSource === "runtime" && !draft.dirty[header.id] ? "Tempel untuk pengujian ini"
-                      : !draft.dirty[header.id] && (scenario.configuredValueIds?.includes(header.id) || (header.sensitive && header.configured && !scenario.values)) ? "Rahasia tersimpan"
+                      : !draft.dirty[header.id] && storedSecret ? "Rahasia tersimpan"
+                      : draft.dirty[header.id] && !(draft.values[header.id] ?? "").trim() ? "Tidak dikirim"
+                      : header.required ? "Wajib diisi"
                       : "Kosong";
                     return <tr key={header.id}>
-                      <td><input type="checkbox" aria-label={`Kirim ${header.name}`} checked={!draft.off[header.id]} onChange={event => setDrafts(current => { const previous = current[scenario.id] ?? emptyDraft; const off = { ...previous.off }; if (event.target.checked) delete off[header.id]; else off[header.id] = true; return { ...current, [scenario.id]: { ...previous, off } }; })} /></td>
-                      <td className="header-key"><span>{header.name}</span>{header.description && <small>{header.description}</small>}{header.name.toLowerCase() === "authorization" && <small>Untuk Bearer, isi Bearer diikuti token aktual.</small>}</td>
+                      <td className="header-key"><span>{header.name}{header.required ? " *" : ""}</span>{header.description && <small>{header.description}</small>}{header.name.toLowerCase() === "authorization" && <small>Untuk Bearer, isi Bearer diikuti token aktual.</small>}</td>
                       <td>
-                        <input type={header.sensitive || header.valueSource === "runtime" ? "password" : "text"} aria-label={header.name} readOnly={header.editable === false} disabled={!!draft.off[header.id]} value={shown(scenario, header, draft)} placeholder={placeholder} autoComplete="off" spellCheck={false} onChange={event => change(scenario, header.id, event.target.value)} />
+                        <div className="field-input-row">
+                          <input type={header.sensitive || header.valueSource === "runtime" ? "password" : "text"} aria-label={header.name} aria-invalid={scenarioErrors[`header:${header.id}`] ? true : undefined} readOnly={header.editable === false} value={shown(scenario, header, draft)} placeholder={placeholder} autoComplete="off" spellCheck={false} onChange={event => change(scenario, header.id, event.target.value)} />
+                          {!draft.dirty[header.id] && (storedSecret || autoSource) && <IconButton action="clear" size="sm" label="Kosongkan untuk request ini" onClick={() => change(scenario, header.id, "")} />}
+                        </div>
+                        {scenarioErrors[`header:${header.id}`] && <small className="field-error" role="alert">{scenarioErrors[`header:${header.id}`]}</small>}
                         {preview && !draft.dirty[header.id] && <small className="helper">Profil: {preview}</small>}
                         {secret && !draft.dirty[header.id] && <small className="helper">Dikelola sistem</small>}
-                        {!draft.dirty[header.id] && !header.valueSource && header.sensitive && (scenario.configuredValueIds?.includes(header.id) || (header.configured && !scenario.values)) && <button type="button" className="text-button" onClick={() => change(scenario, header.id, "")}>Kosongkan untuk request ini</button>}
                       </td>
                     </tr>;
                   })}
                 </tbody>
-              </table></div> : <p className="helper">Service ini tidak memiliki request header.</p>}
+              </table></div> : <p className="helper">{headers.length ? "Semua request header disembunyikan oleh Master Data." : "Service ini tidak memiliki request header."}</p>}
             </section>
             {parameters.length > 0 && <section>
               <h3>Parameter URL</h3>
-              <div className="scenario-header-grid">
-                {parameters.map(param => <label key={`${param.in}-${param.name}`} className="form-field">
-                  <span>{param.name}{param.required ? " *" : ""}</span>
-                  <input aria-label={param.name} readOnly={!param.editable} required={param.required} value={draft.params[param.name] ?? param.defaultValue ?? ""}
-                    onChange={event => { const value = event.target.value; setDrafts(current => { const previous = current[scenario.id] ?? emptyDraft; return { ...current, [scenario.id]: { ...previous, params: { ...previous.params, [param.name]: value } } }; }); }} />
-                  <small className="helper">{param.in === "path" ? "Path" : "Query"}{param.description ? ` · ${param.description}` : ""}</small>
-                </label>)}
-              </div>
+              <div className="table-wrap"><table className="header-kv">
+                <thead><tr><th>Key</th><th>Value</th></tr></thead>
+                <tbody>
+                  {parameters.map(param => <tr key={`${param.in}-${param.name}`}>
+                    <td className="header-key"><span>{param.name}{param.required ? " *" : ""}</span><small>{param.in === "path" ? "Path" : "Query"}{param.description ? ` · ${param.description}` : ""}</small></td>
+                    <td>
+                      <input type="text" aria-label={param.name} aria-invalid={scenarioErrors[`param:${param.name}`] ? true : undefined} readOnly={!param.editable} required={param.required} value={draft.params[param.name] ?? param.defaultValue ?? ""}
+                        onChange={event => { const value = event.target.value; clearFieldError(scenario.id, `param:${param.name}`); setDrafts(current => { const previous = current[scenario.id] ?? emptyDraft; return { ...current, [scenario.id]: { ...previous, params: { ...previous.params, [param.name]: value } } }; }); }} />
+                      {scenarioErrors[`param:${param.name}`] && <small className="field-error" role="alert">{scenarioErrors[`param:${param.name}`]}</small>}
+                    </td>
+                  </tr>)}
+                </tbody>
+              </table></div>
             </section>}
             {bodyMode !== "none" && <label className="form-field">
               <span>Body</span>
               <textarea className="json-editor" spellCheck={false} aria-label={`Body ${scenario.name}`} value={draft.body} onChange={event => { const value = event.target.value; setDrafts(current => ({ ...current, [scenario.id]: { ...(current[scenario.id] ?? emptyDraft), body: value } })); }} />
             </label>}
             <div className="inline-actions scenario-actions">
-              <Button variant="secondary" aria-label={`Reset ke nilai bawaan ${scenario.name}`} disabled={sending} onClick={() => setDrafts(current => { const next = { ...current }; delete next[scenario.id]; return next; })}><UiIcon name="refresh" />Reset ke nilai bawaan</Button>
-              <Button aria-label={`Jalankan ${scenario.name}`} busy={runningId === scenario.id} disabled={sending || !active} onClick={() => void run(scenario)}><UiIcon name="testing" />Jalankan</Button>
+              <IconButton action="reset" label={`Reset ke nilai bawaan ${scenario.name}`} disabled={sending} onClick={() => { setFieldErrors(current => { const next = { ...current }; delete next[scenario.id]; return next; }); setDrafts(current => { const next = { ...current }; delete next[scenario.id]; return next; }); }} />
+              <IconButton action="run" label={`Jalankan ${scenario.name}`} busy={runningId === scenario.id} disabled={sending} onClick={() => void run(scenario)} />
             </div>
             {result && <section className={`scenario-result${tone ? ` ${tone}` : ""}`} aria-live="polite">
               <div className="scenario-result-head">
@@ -210,19 +266,19 @@ export default function WorkspaceScenarios({
                 {result.status === "FAILED" && <span>Expected HTTP {result.expectedHttpStatus ?? "-"} · Actual HTTP {result.httpStatus ?? "-"}</span>}
               </div>
               {result.transportError && <p className="form-error" role="alert">{result.transportError.title}. {result.transportError.message}</p>}
-              <Tabs label={`Response ${scenario.name}`} tabs={["Response Header", "Response Body"] as const}
-                value={tab === "header" ? "Response Header" : "Response Body"}
-                onChange={next => setResponseTab(current => ({ ...current, [scenario.id]: next === "Response Header" ? "header" : "body" }))}>
-              {tab === "header" ? <div className="table-wrap response-header-table">
+              <Tabs label={`Response ${scenario.name}`} tabs={["Response Body", "Response Header"] as const}
+                value={tab === "body" ? "Response Body" : "Response Header"}
+                onChange={next => setResponseTab(current => ({ ...current, [scenario.id]: next === "Response Body" ? "body" : "header" }))}>
+              {tab === "body" ? <div className="response-body-wrap">
+                {result.bodyRedacted && <p className="helper">Sebagian isi response disamarkan untuk melindungi kredensial.</p>}
+                <CopyButton text={result.body} label={`Salin body ${scenario.name}`} />
+                <ResponseBody text={result.body} />
+              </div> : <div className="table-wrap response-header-table">
                 <table>
                   <thead><tr><th>Key</th><th>Value</th></tr></thead>
                   <tbody>{result.headerRows.map((row, rowIndex) => <tr key={`${row.key}-${rowIndex}`}><td>{row.key}</td><td>{row.value}</td></tr>)}</tbody>
                 </table>
                 {!result.headerRows.length && <p className="empty-note">Tidak ada header.</p>}
-              </div> : <div className="response-body-wrap">
-                {result.bodyRedacted && <p className="helper">Sebagian isi response disamarkan untuk melindungi kredensial.</p>}
-                <CopyButton text={result.body} label={`Salin body ${scenario.name}`} />
-                <ResponseBody text={result.body} />
               </div>}
               </Tabs>
             </section>}
@@ -235,14 +291,28 @@ export default function WorkspaceScenarios({
 
 function ResponseBody({ text }: { text: string }) {
   let pretty = text;
+  let parsed: unknown = undefined;
   let json = false;
-  try { pretty = JSON.stringify(JSON.parse(text), null, 2); json = true; } catch { pretty = text; }
+  try {
+    parsed = JSON.parse(text);
+    pretty = JSON.stringify(parsed, null, 2);
+    json = true;
+  } catch {
+    pretty = text;
+  }
   if (!json) return <pre className="snippet-code workspace-response-body">{pretty || "Tidak ada body."}</pre>;
   // Keep large responses selectable without creating a DOM node for every JSON token.
-  if (pretty.length > 65536) return <pre className="snippet-code workspace-response-body">{pretty}</pre>;
-  const parts = pretty.split(/("(?:\\.|[^"\\])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g);
-  return <pre className="snippet-code workspace-response-body">{parts.map((part, index) => {
-    const kind = part.startsWith("\"") ? (part.endsWith(":") || part.endsWith(": ") ? "key" : "string") : part === "true" || part === "false" || part === "null" ? "literal" : /^-?\d/.test(part) ? "number" : "";
-    return kind ? <span key={index} className={`json-${kind}`}>{part}</span> : <span key={index}>{part}</span>;
-  })}</pre>;
+  const rawBlock = pretty.length > 65536
+    ? <pre className="snippet-code workspace-response-body">{pretty}</pre>
+    : (() => {
+      const parts = pretty.split(/("(?:\\.|[^"\\])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g);
+      return <pre className="snippet-code workspace-response-body">{parts.map((part, index) => {
+        const kind = part.startsWith("\"") ? (part.endsWith(":") || part.endsWith(": ") ? "key" : "string") : part === "true" || part === "false" || part === "null" ? "literal" : /^-?\d/.test(part) ? "number" : "";
+        return kind ? <span key={index} className={`json-${kind}`}>{part}</span> : <span key={index}>{part}</span>;
+      })}</pre>;
+    })();
+  return <>
+    {rawBlock}
+    <JsonValueTable value={parsed} primitiveLabel="Response Body" />
+  </>;
 }

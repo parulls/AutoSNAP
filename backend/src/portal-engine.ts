@@ -16,7 +16,7 @@ import { ACTIVITY_PAGE, fetchOfficialPdf, readActivities } from "./aspi-evidence
 import { CLIENT_SIMULATOR_ACTIVITY, CLIENT_SIMULATOR_FORM, ClientSimulatorPortalError, downloadClientSimulatorActivityPdf, findActivityById, officialActivityId, readClientSimulatorActivities, runClientSimulatorOnPage, type ClientSimulatorFormInput, type ClientSimulatorPortalResult } from "./aspi-client-simulator";
 import { openPdfCaptureBrowser, type PdfCaptureProfile } from "./pdf-browser";
 import { collectActivityPdfs, type PdfEvidence } from "./aspi-pdf-batch";
-import { profileField } from "./header-profile";
+import { DEFAULT_SNAP_CHANNEL_ID, profileField } from "./header-profile";
 
 export {normalizedParameterName};
 export {resolveRequestPath};
@@ -234,7 +234,7 @@ export class PortalEngine{
         await this.activateTestingPanel(page);return this.hasSwagger(page);
       },input.signal);
       release=acquired.release;page=acquired.page;sessionBeat=acquired.beat;
-      const clientId=profileField(input.client.data,"clientId"),channelId=profileField(input.client.data,"channelId")||"95221";
+      const clientId=profileField(input.client.data,"clientId"),channelId=profileField(input.client.data,"channelId")||DEFAULT_SNAP_CHANNEL_ID;
       const partnerId=(value(input.client,"partnerIdSource")||"client_id")==="client_id"?clientId:input.client.partner_id??"";
       try{activityBaseline=(await this.activitiesInContext(page,Date.now()+15000)).map(item=>item.activityId);}
       catch{await report("evidence","failed","Daftar aktivitas awal ASPI tidak tersedia; Activity ID tidak ditebak.");}

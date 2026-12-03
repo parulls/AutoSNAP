@@ -3,7 +3,7 @@
 import OptionalFields from "./optional-fields";
 import PasswordInput from "./password-input";
 
-export function emptyCredential(): Record<string, unknown> {
+function emptyCredential(): Record<string, unknown> {
   return {
     baseUrl: "", clientId: "", clientSecret: "", privateKey: "", signatureAuthPrivateKey: "",
     accessTokenUrl: "/api/v1.0/access-token/b2b", signatureAccessTokenMode: "FUNCTION", signatureServiceMode: "FUNCTION",
@@ -88,8 +88,10 @@ export default function CredentialProfileFields({ data, saved, onChange }: Props
     {text("clientId", "Client ID *")}
     {text("clientSecret", !saved("clientSecret") && needsSecret ? "Client Secret *" : "Client Secret", false, true)}
     {text("partnerId", "X-PARTNER-ID *")}
-    {text("channelId", "CHANNEL-ID *", false, false, 5)}
-    {text("deviceId", "X-DEVICE-ID *")}
+    <div className="form-row-name-code">
+      {text("deviceId", "X-DEVICE-ID *")}
+      {text("channelId", "CHANNEL-ID *", false, false, 5)}
+    </div>
     <div className="signing-pair wide">
       <label className="form-field"><span>Mode Signature Authentication *</span>
         <select required aria-label="Mode Signature Authentication *" value={accessMode} onChange={event => onChange("signatureAccessTokenMode", event.target.value)}>
@@ -116,20 +118,24 @@ export default function CredentialProfileFields({ data, saved, onChange }: Props
       {serviceMode === "HIT_API" && endpoint("signatureServiceUrl", "Endpoint Signature Service *", "/api/v1.0.0/utilities/signature-service")}
     </div>
     <OptionalFields>
-      {endpoint("accessTokenUrl", "Endpoint Access Token", "/api/v1.0/access-token/b2b")}
-      <label className="form-field"><span>RSA Encoding</span>
-        <select aria-label="RSA Encoding" value={String(data.rsaEncoding ?? "base64")} onChange={event => onChange("rsaEncoding", event.target.value)}>
-          <option value="base64">Base64</option><option value="hex">Hex</option>
-        </select>
+      <label className="form-field wide"><span>Endpoint Access Token</span>
+        <input spellCheck={false} autoComplete="off" placeholder="/api/v1.0/access-token/b2b" value={String(data.accessTokenUrl ?? "")} onChange={event => onChange("accessTokenUrl", event.target.value)} />
       </label>
-      <label className="form-field"><span>HMAC Encoding</span>
-        <select aria-label="HMAC Encoding" value={String(data.hmacEncoding ?? "base64")} onChange={event => onChange("hmacEncoding", event.target.value)}>
-          <option value="base64">Base64</option><option value="hex">Hex</option>
-        </select>
-      </label>
-      <label className="form-field"><span>Offset timezone (menit)</span>
-        <input type="number" aria-label="Offset timezone (menit)" value={Number(ts.offsetMinutes ?? 420)} onChange={event => onChange("timestampConfig", { ...ts, offsetMinutes: Number(event.target.value) })} />
-      </label>
+      <div className="form-row-compact-3">
+        <label className="form-field"><span>RSA Encoding</span>
+          <select aria-label="RSA Encoding" value={String(data.rsaEncoding ?? "base64")} onChange={event => onChange("rsaEncoding", event.target.value)}>
+            <option value="base64">Base64</option><option value="hex">Hex</option>
+          </select>
+        </label>
+        <label className="form-field"><span>HMAC Encoding</span>
+          <select aria-label="HMAC Encoding" value={String(data.hmacEncoding ?? "base64")} onChange={event => onChange("hmacEncoding", event.target.value)}>
+            <option value="base64">Base64</option><option value="hex">Hex</option>
+          </select>
+        </label>
+        <label className="form-field"><span>Offset timezone (menit)</span>
+          <input type="number" aria-label="Offset timezone (menit)" value={Number(ts.offsetMinutes ?? 420)} onChange={event => onChange("timestampConfig", { ...ts, offsetMinutes: Number(event.target.value) })} />
+        </label>
+      </div>
       <label className="form-field"><span>Milidetik timestamp</span>
         <select aria-label="Milidetik timestamp" value={ts.includeMillis ? "1" : "0"} onChange={event => onChange("timestampConfig", { ...ts, includeMillis: event.target.value === "1" })}>
           <option value="0">Tanpa milidetik</option><option value="1">Dengan milidetik</option>

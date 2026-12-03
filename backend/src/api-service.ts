@@ -1,8 +1,8 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { assertCredentialProfile, normalizeCredentialSecrets } from "./credential-profile";
+import { lookup } from "node:dns/promises";
 import { getXSignatureAccessTokenFunction, getXSignatureServiceFunction, isoTimestamp, normalizeRsaPem, resolveSignerUrl, toAspiPrivateKey } from "./simulator-signing";
 import { jsonDocumentError } from "./json-limit";
-import { jakartaTimestamp, workspaceError, workspaceUrlIssue } from "./api-workspace-core";
+import { workspaceAddressIssue, workspaceError, workspaceUrlIssue } from "./api-workspace-core";
 
 const methods = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 const scriptFns = ["timestamp", "uuid", "external_id", "hmac_sha256", "hmac_sha512", "snap_access_token", "snap_service"] as const;
@@ -16,6 +16,7 @@ export type HeaderValueSource = "literal" | "profile" | "generator" | "runtime";
 export type HeaderGenerator = "timestamp" | "external_id" | "uuid" | "signature";
 export type StoredHeader = {
   id: string; name: string; description: string; value: string; required: boolean; editable: boolean; sensitive: boolean; sealed: string;
+  visible?: boolean;
   source?: HeaderValueSource; variable?: string; generator?: HeaderGenerator;
 };
 export type StoredParam = { name: string; in: "query" | "path"; dataType: DataType; required: boolean; defaultValue: string; description: string; editable: boolean };
@@ -35,7 +36,7 @@ export type ProfileMaterial = {
   variables: Record<string, string>; secrets: Record<string, string>;
 };
 export type StoredResponseCode = { httpStatus: number | null; code: string; message: string; description: string };
-export type ServiceScenario = { id: string; name: string; httpStatus: number; description?: string; kind?: "positive" | "negative"; code?: string; message?: string; values?: Record<string, string>; sealedValues?: Record<string, string> };
+export type ServiceScenario = { id: string; name: string; httpStatus: number; description?: string; kind?: "positive" | "negative"; code?: string; message?: string; body?: string; values?: Record<string, string>; sealedValues?: Record<string, string> };
 export type StoredResponse = { scenarios?: ServiceScenario[]; expectedHttpStatus: number | null; expectedResponseCode: string | null; schema: Record<string, unknown> | null; requiredFields: string[]; responseCodes: StoredResponseCode[] };
 export type StoredCredential = {
   baseUrl: string; clientId: string; partnerId: string; channelId: string; deviceId: string;
@@ -49,11 +50,9 @@ export type StoredCredential = {
 export type StoredConfig = { headers: StoredHeader[]; parameters: StoredParam[]; body: StoredBody; auth: StoredAuth; scripts: StoredScript[]; signature?: StoredSignature; credential?: StoredCredential; preRequest?: string; testScript?: string; response: StoredResponse };
 
 export type ServiceDraft = {
-  code: string;
   name: string;
   method: ServiceMethod;
   endpoint: string;
-  active: boolean;
   config: StoredConfig;
 };
 
@@ -105,8 +104,6 @@ function schemaOf(value: unknown) {
 /** Turns the admin form into a stored config. Secret ciphertext is filled by sealServiceConfig. */
 export function normalizeServiceDraft(raw: unknown, previous?: StoredConfig): ServiceDraft {
   if (!asObject(raw)) throw workspaceError("Data service tidak lengkap.");
-  const code = clip(raw.code, 64);
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(code)) throw workspaceError("Kode service harus 2–64 karakter: huruf, angka, titik, garis bawah, atau tanda hubung.");
   const name = clip(raw.name, 120);
   if (!name) throw workspaceError("Nama service wajib diisi.");
   const method = clip(raw.method, 10).toUpperCase();
@@ -134,10 +131,9 @@ export function normalizeServiceDraft(raw: unknown, previous?: StoredConfig): Se
   const response = source.response === undefined ? prior.response : normalizeResponse(source.response, prior.response, headers);
   checkEndpoint(endpoint, parameters, "");
   return {
-    code, name,
+    name,
     method: method as ServiceMethod,
     endpoint,
-    active: raw.active !== false,
     config: { headers, parameters, body, auth, scripts: keptScripts, ...(signature ? { signature } : {}), preRequest, testScript, response },
   };
 }
@@ -160,6 +156,7 @@ function normalizeHeaders(value: unknown, previous: StoredHeader[]): StoredHeade
     const prior = previous.find(row => row.id && row.id === storedHeaderId({ id: String(item.id ?? ""), name })) ?? previous.find(row => row.name.toLowerCase() === key);
     const sensitive = flag(item.sensitive, prior?.sensitive ?? false) || /secret|token|password|authorization|signature|api.?key|cookie|private.?key/i.test(name);
     const typed = item.value === undefined ? undefined : clip(item.value, 4000);
+    const visible = item.visible === undefined ? prior?.visible !== false : flag(item.visible, true);
     const origin = headerOrigin(item, name, sensitive, prior);
     return {
       id: storedHeaderId({ id: String(item.id ?? prior?.id ?? ""), name }),
@@ -169,6 +166,7 @@ function normalizeHeaders(value: unknown, previous: StoredHeader[]): StoredHeade
       required: item.required === undefined ? prior?.required === true : flag(item.required),
       editable: true,
       sensitive,
+      visible,
       sealed: sensitive && !typed ? prior?.sealed ?? "" : "",
       ...origin,
     };
@@ -234,7 +232,6 @@ function compileManagedScripts(headers: StoredHeader[], signature: StoredSignatu
       payload: mode === "hit_api" ? "hit_api" : encoding,
       variable: mode === "hit_api" ? signature?.signerPath ?? "" : "",
       sealed: prior?.sealed ?? "",
-      ...(prior?.sealed ? {} : { secretSource: "profile" as const }),
       encoding,
     });
   }
@@ -369,11 +366,17 @@ function normalizeScenarios(value: unknown, previous: ServiceScenario[] = [], he
       else if (prior?.values?.[key] && values) values[key] = prior.values[key];
     }
     const kind = row.kind === "positive" || row.kind === "negative" ? row.kind : prior?.kind;
+    const body = row.body === undefined ? prior?.body : String(row.body ?? "");
+    if (body !== undefined) {
+      const tooLarge = jsonDocumentError(body, "Request body skenario");
+      if (tooLarge) throw workspaceError(tooLarge, 413);
+    }
     return {
       id, name, httpStatus,
       description: row.description === undefined ? prior?.description ?? "" : clip(row.description, 1000),
       ...(kind ? { kind } : {}),
       code, message: row.message === undefined ? prior?.message ?? "" : clip(row.message, 200),
+      ...(body !== undefined && body.trim() ? { body } : {}),
       values, ...(Object.keys(sealedValues).length ? { sealedValues } : {}),
     };
   });
@@ -455,58 +458,7 @@ export function sealServiceConfig(config: StoredConfig, raw: unknown, crypto: Cr
   const authInput = asObject(source.auth) ? source.auth : {};
   const authHeaders = Array.isArray(authInput.headers) ? authInput.headers.filter(asObject) : [];
   const scriptInput = Array.isArray(source.scripts) ? source.scripts.filter(asObject) : [];
-  const credentialInput = asObject(source.credential) ? { ...source.credential } : null;
-  if (credentialInput && config.credential) {
-    try { normalizeCredentialSecrets(credentialInput, config.credential); }
-    catch (error) {
-      const message = error && typeof error === "object" && "error" in error ? String((error as { error: unknown }).error) : "Kunci service tidak valid.";
-      throw workspaceError(message);
-    }
-    const seal = (typed: unknown, previous: string) => {
-      const text = clip(typed, 8000);
-      if (!text || text === "••••••••") return previous;
-      return crypto.encrypt(text);
-    };
-    config.credential = {
-      ...config.credential,
-      clientSecret: seal(credentialInput.clientSecret, config.credential.clientSecret),
-      privateKey: seal(credentialInput.privateKey, config.credential.privateKey),
-      signatureAuthPrivateKey: seal(credentialInput.signatureAuthPrivateKey, config.credential.signatureAuthPrivateKey),
-    };
-    if (config.signature && config.signature.fn !== "none") {
-      const checked = { ...config.credential } as Record<string, unknown>;
-      try { assertCredentialProfile(checked, "service", () => false); }
-      catch (error) {
-        const message = error && typeof error === "object" && "error" in error ? String((error as { error: unknown }).error) : "Kredensial service tidak valid.";
-        const status = error && typeof error === "object" && "status" in error ? Number((error as { status: unknown }).status) : 400;
-        throw workspaceError(message, Number.isFinite(status) ? status : 400);
-      }
-      const timestamp = checked.timestampConfig && typeof checked.timestampConfig === "object" && !Array.isArray(checked.timestampConfig) ? checked.timestampConfig as StoredCredential["timestampConfig"] : config.credential.timestampConfig;
-      config.credential = {
-        ...config.credential,
-        baseUrl: String(checked.baseUrl ?? config.credential.baseUrl),
-        clientId: String(checked.clientId ?? ""),
-        partnerId: String(checked.partnerId ?? ""),
-        channelId: String(checked.channelId ?? ""),
-        deviceId: String(checked.deviceId ?? ""),
-        origin: String(checked.origin ?? ""),
-        ipAddress: String(checked.ipAddress ?? ""),
-        latitude: String(checked.latitude ?? ""),
-        longitude: String(checked.longitude ?? ""),
-        signatureAccessTokenMode: String(checked.signatureAccessTokenMode ?? "FUNCTION"),
-        signatureServiceMode: String(checked.signatureServiceMode ?? "FUNCTION"),
-        signatureAccessTokenUrl: String(checked.signatureAccessTokenUrl ?? ""),
-        signatureServiceUrl: String(checked.signatureServiceUrl ?? ""),
-        accessTokenUrl: String(checked.accessTokenUrl ?? ""),
-        rsaEncoding: checked.rsaEncoding === "hex" ? "hex" : "base64",
-        hmacEncoding: checked.hmacEncoding === "hex" ? "hex" : "base64",
-        timestampConfig: timestamp,
-        clientSecret: config.credential.clientSecret,
-        privateKey: config.credential.privateKey,
-        signatureAuthPrivateKey: config.credential.signatureAuthPrivateKey,
-      };
-    }
-  }
+  const signatureInput = asObject(source.signature) ? source.signature : null;
   return {
     ...config,
     response: { ...config.response, scenarios: sealScenarioDefaults(config, crypto.encrypt) },
@@ -527,6 +479,9 @@ export function sealServiceConfig(config: StoredConfig, raw: unknown, crypto: Cr
     },
     scripts: config.scripts.map(script => {
       let typed = String(scriptInput.find(item => item.fn === script.fn && headerName(item.header || defaultScriptHeader(script.fn), "Header script").toLowerCase() === script.header.toLowerCase())?.secret ?? "").trim();
+      if (!typed && signatureInput && config.signature && config.signature.fn === script.fn && script.header.toLowerCase() === config.signature.header.toLowerCase()) {
+        typed = String(signatureInput.secret ?? "").trim();
+      }
       if (typed.length > 16384) throw workspaceError("Kredensial script terlalu panjang.");
       if (typed && script.fn === "snap_access_token") typed = normalizeRsaPem(typed);
       return { ...script, sealed: typed ? crypto.encrypt(typed) : script.sealed };
@@ -570,7 +525,7 @@ export function adminServiceView(config: StoredConfig) {
   return {
     authType: usesRequestBearer(config) ? "bearer" : config.auth.type,
     requestHeaders: workspaceHeaderDefinitions(config),
-    headers: config.headers.map(header => ({ id: storedHeaderId(header), name: header.name, description: header.description ?? "", value: header.sensitive ? "" : header.value, required: header.required, editable: true, sensitive: header.sensitive, configured: header.sensitive && !!header.sealed, source: header.source ?? "", variable: header.variable ?? "", generator: header.generator ?? "" })),
+    headers: config.headers.map(header => ({ id: storedHeaderId(header), name: header.name, description: header.description ?? "", value: header.sensitive ? "" : header.value, required: header.required, editable: true, sensitive: header.sensitive, visible: header.visible !== false, configured: header.sensitive && !!header.sealed, source: header.source ?? "", variable: header.variable ?? "", generator: header.generator ?? "" })),
     signature: signatureView(config),
     parameters: config.parameters,
     body: config.body,
@@ -632,7 +587,7 @@ function workspaceHeaderDefinitions(config: StoredConfig) {
     const field = effective.get(header.name.toLowerCase());
     const sensitive = header.sensitive || !!field?.sensitive;
     return { id: storedHeaderId(header), name: header.name, description: header.description ?? "",
-      required: header.required, editable: !!field, sensitive, configured: sensitive && !!header.sealed,
+      required: header.required, editable: !!field, sensitive, visible: header.visible !== false, configured: sensitive && !!header.sealed,
       source: field?.source ?? "master", hasDefault: !!field?.hasDefault, value: sensitive ? "" : header.value,
       valueSource: header.source === "generator" || header.source === "runtime" || header.source === "profile" ? header.source : "", variable: header.variable ?? "", generator: header.generator ?? "" };
   });
@@ -653,7 +608,7 @@ export function userServiceView(config: StoredConfig) {
   };
 }
 
-export type ManagedInput = { headers?: unknown; headerOverrides?: unknown; disabledHeaderIds?: unknown; params?: unknown; body?: unknown; scenario?: ServiceScenario | null; profile?: ProfileMaterial | null };
+export type ManagedInput = { headers?: unknown; headerOverrides?: unknown; params?: unknown; body?: unknown; scenario?: ServiceScenario | null; profile?: ProfileMaterial | null };
 
 /** Accepts a raw token, a Bearer line, or the whole Access Token JSON response. */
 function snapAccessToken(raw: string) {
@@ -687,7 +642,8 @@ function paramValue(param: StoredParam, input: Map<string, string>) {
 function requestBody(config: StoredConfig, method: string, input: ManagedInput) {
   if (config.body.mode === "none" || method === "GET" || method === "DELETE") return undefined;
   // A tester may change any field, including identity fields, for a negative case. Send that text.
-  const raw = typeof input.body === "string" ? input.body : config.body.template;
+  const scenarioBody = typeof input.scenario?.body === "string" && input.scenario.body.trim() ? input.scenario.body : undefined;
+  const raw = typeof input.body === "string" ? input.body : (scenarioBody ?? config.body.template);
   const tooLarge = jsonDocumentError(raw, "Body JSON");
   if (tooLarge) throw workspaceError(tooLarge, 413);
   if (config.body.mode === "raw") return raw;
@@ -700,17 +656,26 @@ function headerHeld(name: string, explicit: Headers, blocked: Set<string>) {
   return blocked.has(name.toLowerCase()) || explicit.has(name);
 }
 
+const unresolvedPostmanVariable = /\{\{[^{}]+\}\}|%7b%7b(?:[a-z0-9_.+-]|%20)+%7d%7d|replaced_in_prescript/i;
+
 function applyAuth(headers: Headers, url: URL, auth: StoredAuth, crypto: Crypto, explicit: Headers, blocked: Set<string>, controlled: boolean) {
   if (auth.type === "basic" && !headerHeld("Authorization", explicit, blocked) && !controlled) {
+    if (unresolvedPostmanVariable.test(auth.username)) throw workspaceError("Lengkapi username Basic Auth sebelum mengirim request.");
+    if (!auth.passwordSealed) throw workspaceError("Isi password Basic Auth sebelum mengirim request.");
     const password = openSecret(auth.passwordSealed, crypto);
     headers.set("Authorization", `Basic ${Buffer.from(`${auth.username}:${password}`).toString("base64")}`);
   }
-  if (auth.type === "apikey" && auth.tokenSealed && (auth.in === "query" || !headerHeld(auth.header, explicit, blocked) && !controlled)) {
+  if (auth.type === "apikey" && (auth.in === "query" || !headerHeld(auth.header, explicit, blocked) && !controlled)) {
+    if (!auth.tokenSealed) throw workspaceError("Isi API key sebelum mengirim request.");
     const token = openSecret(auth.tokenSealed, crypto);
     if (auth.in === "query") url.searchParams.set(auth.header || "api_key", token);
     else headers.set(auth.header || "X-API-KEY", token);
   }
-  if (auth.type === "custom") for (const header of auth.headers) if (header.sealed && !headerHeld(header.name, explicit, blocked) && !controlled) headers.set(header.name, openSecret(header.sealed, crypto));
+  if (auth.type === "custom" && !controlled) for (const header of auth.headers) {
+    if (headerHeld(header.name, explicit, blocked)) continue;
+    if (!header.sealed) throw workspaceError("Isi nilai header auth " + header.name + ".");
+    headers.set(header.name, openSecret(header.sealed, crypto));
+  }
 }
 
 function scriptEncoding(script: StoredScript): "base64" | "hex" {
@@ -731,9 +696,8 @@ function profileSignsRemotely(script: StoredScript, profile: ProfileMaterial | n
   return script.payload === "hit_api";
 }
 
-function profileClock(profile: ProfileMaterial | null) {
-  if (!profile?.timestamp) return jakartaTimestamp();
-  try { return isoTimestamp(profile.timestamp); } catch { return jakartaTimestamp(); }
+function optionalTimestamp(headers: Headers, headerName = "X-TIMESTAMP") {
+  return headers.get(headerName)?.trim() ?? "";
 }
 
 function profileDigest(script: StoredScript, profile: ProfileMaterial | null): "base64" | "hex" {
@@ -751,26 +715,34 @@ function signingMaterial(script: StoredScript, profile: ProfileMaterial | null, 
     if (script.secretSource === "profile" || !script.sealed) throw workspaceError(script.fn === "snap_access_token" ? (hitAuth ? `Private Key Signature Authentication belum diisi pada ${place}.` : `Private Key belum tersedia pada ${place}.`) : `Client Secret belum tersedia pada ${place}.`);
   }
   const secret = openSecret(script.sealed, crypto);
-  if (!secret) throw workspaceError(script.secretSource === "profile" ? "Isi kredensial pada Master Data service ini." : `Secret untuk ${script.header} belum diisi.`);
+  if (!secret) throw workspaceError(`Secret untuk ${script.header} belum diisi. Isi secret pada konfigurasi service atau gunakan Workspace Function.`);
   return secret;
 }
 
-function applyScripts(headers: Headers, url: URL, body: string | undefined, method: string, scripts: StoredScript[], crypto: Crypto, explicit: Headers, blocked: Set<string>, controlled: boolean, profile: ProfileMaterial | null) {
+function applyScripts(headers: Headers, url: URL, body: string | undefined, method: string, scripts: StoredScript[], crypto: Crypto, explicit: Headers, blocked: Set<string>, controlled: boolean, profile: ProfileMaterial | null, declaredHeaders: StoredHeader[] = []) {
   const skip = (name: string) => headerHeld(name, explicit, blocked);
-  for (const script of scripts.filter(item => item.fn === "timestamp")) {
-    if (skip(script.header)) continue;
-    const offsetSeconds = Math.min(600, Math.max(-600, Number(script.payload) || 0));
-    const timestamp = offsetSeconds === 0 ? profileClock(profile) : new Date(Date.now() + offsetSeconds * 1000 + 7 * 3600000).toISOString().replace(/\.\d{3}Z$/, "+07:00");
-    headers.set(script.header, timestamp);
+  const autoTimestampHeaders = new Set(
+    declaredHeaders
+      .filter(header => header.source === "generator" && header.generator === "timestamp")
+      .map(header => header.name.toLowerCase()),
+  );
+  // Resolve declared timestamp generators first so downstream signatures sign the final X-TIMESTAMP.
+  for (const script of scripts) {
+    if (script.fn !== "timestamp") continue;
+    if (!autoTimestampHeaders.has(script.header.toLowerCase())) continue;
+    if (skip(script.header) || headers.get(script.header)?.trim()) continue;
+    const offsetSec = /^-?\d+$/.test(script.payload) ? Number(script.payload) : 0;
+    headers.set(script.header, isoTimestamp({ offsetMinutes: 420, includeMillis: false }, new Date(Date.now() + offsetSec * 1000)));
   }
   for (const script of scripts) {
+    if (script.fn === "timestamp") continue;
     if (skip(script.header)) continue;
     if (script.fn === "uuid") headers.set(script.header, randomUUID());
     if (script.fn === "external_id") headers.set(script.header, randomUUID().replace(/-/g, ""));
     if (script.fn === "hmac_sha256" || script.fn === "hmac_sha512") {
       const secret = signingMaterial(script, profile, crypto);
-      const timestamp = headers.get("X-TIMESTAMP") || jakartaTimestamp();
       const template = script.payload === "base64" || script.payload === "hex" || script.payload === "hit_api" ? "{{body}}" : (script.payload || "{{body}}");
+      const timestamp = optionalTimestamp(headers);
       const payload = template
         .replaceAll("{{body}}", body ?? "")
         .replaceAll("{{method}}", method)
@@ -782,8 +754,7 @@ function applyScripts(headers: Headers, url: URL, body: string | undefined, meth
       if (profileSignsRemotely(script, profile)) continue;
       const privateKey = signingMaterial(script, profile, crypto);
       const clientId = headers.get("X-CLIENT-KEY") || headers.get("X-CLIENT-ID") || (profile?.clientId ?? "") || headers.get("X-PARTNER-ID") || "";
-      const timestamp = headers.get("X-TIMESTAMP") || profileClock(profile);
-      if (!skip("X-TIMESTAMP")) headers.set("X-TIMESTAMP", timestamp);
+      const timestamp = optionalTimestamp(headers);
       if (!clientId) throw workspaceError("Header client ID untuk signature access token belum diisi.");
       headers.set(script.header, getXSignatureAccessTokenFunction(privateKey, clientId, timestamp, profileDigest(script, profile)));
     }
@@ -796,9 +767,8 @@ function applyScripts(headers: Headers, url: URL, body: string | undefined, meth
         if (blocked.has("authorization") || controlled) continue;
         throw workspaceError("Bearer token untuk signature service belum diisi.");
       }
-      const timestamp = headers.get("X-TIMESTAMP") || profileClock(profile);
+      const timestamp = optionalTimestamp(headers);
       const bodyHash = createHash("sha256").update(body ?? "").digest("hex").toLowerCase();
-      if (!skip("X-TIMESTAMP")) headers.set("X-TIMESTAMP", timestamp);
       const signingPath = script.basePath && url.pathname.startsWith(script.basePath + "/") ? url.pathname.slice(script.basePath.length) : url.pathname;
       const payload = `${method}:${signingPath}:${accessToken}:${bodyHash}:${timestamp}`;
       headers.set(script.header, createHmac("sha512", secret).update(payload).digest(profileDigest(script, profile)));
@@ -859,9 +829,8 @@ export async function applyRemoteSnapSignatures(request: { url: URL; method: str
     if (!secret) throw workspaceError(script.fn === "snap_access_token" ? "Private key untuk signature access token belum diisi." : "Client secret untuk signature service belum diisi.");
     request.sensitiveValues.push(secret);
     const signer = signatureEndpoint(script, request.url, profile);
-    const timestamp = request.headers.get("X-TIMESTAMP") || profileClock(profile);
-    if (!blocked.has("x-timestamp")) request.headers.set("X-TIMESTAMP", timestamp);
-    const headers: Record<string, string> = { "X-TIMESTAMP": timestamp };
+    const timestamp = optionalTimestamp(request.headers);
+    const headers: Record<string, string> = timestamp ? { "X-TIMESTAMP": timestamp } : {};
     let body: string | undefined;
     let serviceEndpoint = "";
     let serviceToken = "";
@@ -886,6 +855,21 @@ export async function applyRemoteSnapSignatures(request: { url: URL; method: str
       headers.AccessToken = serviceToken;
       body = request.body ?? "";
     }
+    const signerIssue = workspaceUrlIssue(signer.toString());
+    if (signerIssue) throw workspaceError(signerIssue, 400);
+    if (process.env.NODE_ENV !== "test") {
+      try {
+        const signerHost = signer.hostname.replace(/^\[|\]$/g, "");
+        const resolved = await lookup(signerHost, { all: true });
+        for (const entry of resolved) {
+          const addrIssue = workspaceAddressIssue(entry.address);
+          if (addrIssue) throw workspaceError(addrIssue, 400);
+        }
+      } catch (error) {
+        if (error && typeof error === "object" && "error" in error) throw error;
+        throw workspaceError("Host layanan signature tidak dapat diresolusi.", 502);
+      }
+    }
     let response: Response;
     try {
       response = await fetch(signer, { method: "POST", headers, body, redirect: "error", signal: AbortSignal.timeout(15_000) });
@@ -900,7 +884,7 @@ export async function applyRemoteSnapSignatures(request: { url: URL; method: str
       const message = utilityMessage(parsed);
       // A negative scenario may send an access token the bank will reject. Keep going and let that API answer.
       if (script.fn === "snap_service" && response.status === 401 && /access token invalid/i.test(message)) {
-        const local = getXSignatureServiceFunction(secret, request.method, serviceEndpoint, serviceToken, body ?? "", timestamp, "base64");
+        const local = getXSignatureServiceFunction(secret, request.method, serviceEndpoint, serviceToken, body ?? "", timestamp, profileDigest(script, profile));
         request.sensitiveValues.push(local);
         request.headers.set(script.header, local);
         continue;
@@ -930,17 +914,11 @@ export function buildManagedRequest(endpoint: string, method: string, config: St
   const overridden = new Set<string>();
   const overrideInput = asObject(input.headerOverrides) ? input.headerOverrides : {};
   const profile = input.profile ?? null;
-  if (Array.isArray(input.disabledHeaderIds)) {
-    for (const header of config.headers) {
-      if (!input.disabledHeaderIds.map(String).includes(storedHeaderId(header))) continue;
-      blocked.add(header.name.toLowerCase());
-      overridden.add(header.name.toLowerCase());
-    }
-  }
   for (const field of fields) {
     const header = config.headers.find(item => item.name.toLowerCase() === field.name.toLowerCase()) ?? field;
     const id = storedHeaderId(header);
     if (blocked.has(field.name.toLowerCase()) || !Object.prototype.hasOwnProperty.call(overrideInput, id)) continue;
+    if ("visible" in header && header.visible === false) throw workspaceError(`Header ${header.name} disembunyikan dan dikelola di Master Data.`);
     overridden.add(header.name.toLowerCase());
     const raw = overrideInput[id];
     if (typeof raw !== "string") throw workspaceError(`Nilai header ${header.name} tidak valid.`);
@@ -959,6 +937,7 @@ export function buildManagedRequest(endpoint: string, method: string, config: St
   for (const [name, raw] of Object.entries(asObject(input.headers) ? input.headers : {})) {
     if (!allowed.has(name.toLowerCase()) || overridden.has(name.toLowerCase())) continue;
     const declared = config.headers.find(header => header.name.toLowerCase() === name.toLowerCase());
+    if (declared?.visible === false) throw workspaceError(`Header ${declared.name} disembunyikan dan dikelola di Master Data.`);
     if (declared?.sensitive && declared.sealed && !(requestBearer && name.toLowerCase() === "authorization")) continue;
     if (typeof raw !== "string") throw workspaceError(`Nilai header ${name} tidak valid.`);
     const value = headerText(name, raw);
@@ -994,13 +973,18 @@ export function buildManagedRequest(endpoint: string, method: string, config: St
   explicit.forEach((value, name) => { if (!blocked.has(name.toLowerCase())) headers.set(name, value); });
   for (const name of blocked) headers.delete(name);
   if (profile) applyProfileHeaders(headers, config, profile, explicit, blocked);
-  if (config.headers.some(header => header.name.toLowerCase() === "x-timestamp" && header.source === "generator" && header.generator === "timestamp") && !headerHeld("X-TIMESTAMP", explicit, blocked)) {
-    headers.set("X-TIMESTAMP", profileClock(profile));
-  }
-  applyScripts(headers, url, body, method, config.scripts, crypto, explicit, blocked, controlled, profile);
+  applyScripts(headers, url, body, method, config.scripts, crypto, explicit, blocked, controlled, profile, config.headers);
   for (const name of blocked) headers.delete(name);
   for (const header of config.headers) {
-    if (header.required && !headers.get(header.name) && !blocked.has(header.name.toLowerCase()) && !controlled) throw workspaceError(`Header ${header.name} wajib diisi.`);
+    if (header.required && !headers.get(header.name)?.trim() && !blocked.has(header.name.toLowerCase())) {
+      throw workspaceError(`Header wajib (${header.name}) belum diisi. Isi nilai ${header.name} sebelum menjalankan request.`);
+    }
+  }
+  // Imported defaults may still contain unbound Postman variables. Check the resolved request.
+  if (unresolvedPostmanVariable.test(url.pathname) || [...url.searchParams].some(([key, value]) => unresolvedPostmanVariable.test(key) || unresolvedPostmanVariable.test(value)) ||
+      (body === config.body.template && unresolvedPostmanVariable.test(body)) ||
+      [...headers].some(([name,value]) => !explicit.has(name) && unresolvedPostmanVariable.test(value))) {
+    throw workspaceError("Lengkapi variabel Postman pada endpoint, parameter, header, atau body sebelum mengirim request.");
   }
   const issue = workspaceUrlIssue(url.toString());
   if (issue) throw workspaceError(issue);

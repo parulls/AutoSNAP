@@ -67,8 +67,15 @@ export async function openPdfCaptureBrowser(profile: PdfCaptureProfile, source: 
         "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
         "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
       ]);
-      if (!executablePath) throw Error("Google Chrome tidak ditemukan untuk menggambar PDF. PDF tidak diganti dengan Chromium lain.");
-      browser = await chromium.launch({ executablePath, headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+      if (executablePath) {
+        browser = await chromium.launch({ executablePath, headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+      } else if (process.env.VERCEL || process.platform === "linux") {
+        const sparticuz = (await import("@sparticuz/chromium")).default;
+        const serverlessPath = await sparticuz.executablePath();
+        browser = await chromium.launch({ executablePath: serverlessPath, headless: true, args: [...sparticuz.args, "--disable-blink-features=AutomationControlled"] });
+      } else {
+        throw Error("Google Chrome tidak ditemukan untuk menggambar PDF. PDF tidak diganti dengan Chromium lain.");
+      }
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
